@@ -48,6 +48,11 @@ namespace MisoLargeLoadStream
         private const double DefaultLagTime = 0.5D;
         private const double DefaultLeadTime = 5.0D;
 
+        // 1 ms sorting resolution (PhasorDataConcentratorBase default). The 330000 tick (33 ms) database default is
+        // 30 fps slack, which at 60 fps drops frames when timestamps are aligned instead of rounded. Unused while
+        // RoundToNearestTimestamp is enabled, but keeps 60 fps output intact if someone turns rounding off.
+        private const int DefaultTimeResolution = 10000;
+
         private readonly AdoDataConnection m_connection;
         private readonly Guid m_nodeID;
         private readonly string m_userID;
@@ -229,7 +234,7 @@ namespace MisoLargeLoadStream
                     UseLocalClockAsRealTime = false,
                     AllowSortsByArrival = true,
                     IgnoreBadTimeStamps = false,
-                    TimeResolution = 330000,
+                    TimeResolution = DefaultTimeResolution,
                     AllowPreemptivePublishing = true,
                     PerformTimeReasonabilityCheck = true,
                     DownsamplingMethod = "LastReceived",
