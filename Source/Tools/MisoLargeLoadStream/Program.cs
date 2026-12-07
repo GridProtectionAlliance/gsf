@@ -26,6 +26,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using GSF;
 using GSF.ComponentModel.DataAnnotations;
 using GSF.Console;
 using GSF.Data;
@@ -42,6 +43,11 @@ namespace MisoLargeLoadStream
     internal static class Program
     {
         private const string DefaultOutputName = "MISO_LLOUT_DRAFT";
+        private const string DraftSuffix = "_DRAFT";
+        private const string LiveSuffix = "_LIVE";
+        private const string ArchiveSuffix = "_ARCHIVE";
+        private const string HostService = "openHistorian";
+        private const string HostConsoleExecutableName = "openHistorianConsole.exe";
         private const string DefaultGroupName = "MISO_LARGE_LOADS";
         private const string DefaultGroupDescription = "MISO Large Loads";
         private const string DefaultCsvFileName = "MisoLargeLoads.csv";
@@ -89,6 +95,7 @@ namespace MisoLargeLoadStream
             string groupName = (args.TryGetValue("group", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultGroupName).Trim().ToUpperInvariant();
             string csvFileName = FilePath.GetAbsolutePath(args.TryGetValue("csv", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultCsvFileName);
             bool dryRun = args.Exists("dryrun");
+            bool publish = args.Exists("publish");
 
             if (!Regex.IsMatch(outputName, AcronymValidationAttribute.ValidationPattern))
                 throw new ArgumentException($"Output stream name \"{outputName}\" is invalid - use only A-Z, 0-9, underscores or dashes.");
@@ -96,22 +103,37 @@ namespace MisoLargeLoadStream
             if (!Regex.IsMatch(groupName, AcronymValidationAttribute.ValidationPattern))
                 throw new ArgumentException($"Device group name \"{groupName}\" is invalid - use only A-Z, 0-9, underscores or dashes.");
 
+            // Published names derive from draft name, e.g., MISO_LLOUT_DRAFT -> MISO_LLOUT_LIVE / MISO_LLOUT_ARCHIVE_yyyyMMdd_HHmmss
+            string baseName = outputName.EndsWith(DraftSuffix, StringComparison.Ordinal) && outputName.Length > DraftSuffix.Length ? outputName.Substring(0, outputName.Length - DraftSuffix.Length) : outputName;
+            string liveName = $"{baseName}{LiveSuffix}";
+            string archiveBaseName = $"{baseName}{ArchiveSuffix}";
+
             WriteLine("MISO Large Load Output Stream Tool", ConsoleColor.White);
             WriteLine();
 
             if (dryRun)
-                WriteLine("DRY RUN: no changes will be written to the CSV file or the database.", ConsoleColor.Cyan);
+                WriteLine($"DRY RUN: no changes will be written to {(publish ? "the database" : "the CSV file or the database")}.", ConsoleColor.Cyan);
 
             HostConfiguration host = HostConfiguration.Load();
 
             WriteLine($"openHistorian config: {host.ConfigFileName}");
-            WriteLine($"MISO CSV config:      {csvFileName}");
-            WriteLine($"Device group:         {groupName}");
+
+            if (!publish)
+            {
+                WriteLine($"MISO CSV config:      {csvFileName}");
+                WriteLine($"Device group:         {groupName}");
+            }
+
             WriteLine($"Draft output stream:  {outputName}");
+            WriteLine($"Live output stream:   {liveName}");
             WriteLine();
 
             using AdoDataConnection connection = new(host.ConnectionString, host.DataProviderString);
             DraftStreamBuilder builder = new(connection, host.NodeID, UserInfo.CurrentUserID ?? DefaultUserID, message => WriteLine(message, message.StartsWith("WARNING") ? ConsoleColor.Yellow : null));
+
+            // Publish existing draft as-is, i.e., what was last generated and reviewed, without rebuilding it
+            if (publish)
+                return Publish(builder, host, outputName, liveName, archiveBaseName, dryRun);
 
             // Make sure device group used for MISO device selection exists
             (Device group, bool created) = builder.EnsureDeviceGroup(groupName, DefaultGroupDescription, host.CompanyAcronym, dryRun);
@@ -214,7 +236,8 @@ namespace MisoLargeLoadStream
                 return existing?.Enabled ?? false ? 1 : 0;
             }
 
-            OutputStream outputStream = builder.BuildDraftStream(outputName, configuration.OutputDevices);
+            // A newly created draft inherits stream level settings from current live stream, if any
+            OutputStream outputStream = builder.BuildDraftStream(outputName, configuration.OutputDevices, builder.GetOutputStream(liveName));
 
             WriteLine();
             WriteLine($"Draft output stream \"{outputName}\" updated with {configuration.OutputDevices.Count:N0} device(s) and {configuration.OutputDevices.Sum(device => device.Phasors.Count):N0} phasor(s).", ConsoleColor.Green);
@@ -230,10 +253,127 @@ namespace MisoLargeLoadStream
 
             WriteLine();
             WriteLine($"Draft output stream \"{outputName}\" is disabled (TCP command channel: {outputStream.CommandChannel}).");
-            WriteLine("When ready, rename it (e.g., MISO_LL_OUTPUT_LIVE) then enable and initialize it in openHistorian;");
-            WriteLine("running this tool again will create a new draft and will not modify the renamed stream.");
+            WriteLine($"When ready, run this tool with -publish to make it the live output stream \"{liveName}\";");
+            WriteLine("any existing live output stream will be archived and disabled.");
 
             return 0;
+        }
+
+        private static int Publish(DraftStreamBuilder builder, HostConfiguration host, string draftName, string liveName, string archiveBaseName, bool dryRun)
+        {
+            OutputStream draft = builder.GetOutputStream(draftName);
+
+            if (draft is null)
+            {
+                WriteLine($"ERROR: Draft output stream \"{draftName}\" does not exist - run this tool without -publish to create it.", ConsoleColor.Red);
+                return 1;
+            }
+
+            if (draft.Enabled)
+            {
+                WriteLine($"ERROR: Draft output stream \"{draftName}\" is enabled - disable it, then run again.", ConsoleColor.Red);
+                return 1;
+            }
+
+            (int draftDevices, int draftPhasors) = builder.GetOutputStreamContentCounts(draft.ID);
+
+            if (draftDevices == 0)
+            {
+                WriteLine($"ERROR: Draft output stream \"{draftName}\" has no devices - nothing to publish.", ConsoleColor.Red);
+                return 1;
+            }
+
+            OutputStream live = builder.GetOutputStream(liveName);
+            string archiveName = null;
+
+            WriteLine("Publish steps:", ConsoleColor.White);
+
+            if (live is null)
+            {
+                WriteLine($"    1) No existing live output stream \"{liveName}\" - nothing to archive.");
+            }
+            else
+            {
+                (int liveDevices, int livePhasors) = builder.GetOutputStreamContentCounts(live.ID);
+                archiveName = builder.GetUniqueOutputStreamAcronym($"{archiveBaseName}_{DateTime.Now:yyyyMMdd_HHmmss}");
+
+                WriteLine($"    1) Archive live output stream \"{liveName}\" ({(live.Enabled ? "enabled" : "disabled")}, {liveDevices:N0} device(s), {livePhasors:N0} phasor(s)):");
+                WriteLine($"       rename to \"{archiveName}\" and disable");
+            }
+
+            WriteLine($"    2) Publish draft output stream \"{draftName}\" ({draftDevices:N0} device(s), {draftPhasors:N0} phasor(s), TCP command channel: {draft.CommandChannel}):");
+            WriteLine($"       rename to \"{liveName}\" and enable");
+            WriteLine($"    3) Initialize \"{liveName}\" in {HostService}");
+
+            // A changed listening port would break the MISO connection, e.g., firewall rules
+            if (live is not null && !string.Equals(NormalizeSettings(live.CommandChannel), NormalizeSettings(draft.CommandChannel), StringComparison.OrdinalIgnoreCase))
+            {
+                WriteLine();
+                WriteLine($"WARNING: TCP command channel changes from \"{live.CommandChannel}\" to \"{draft.CommandChannel}\" - make sure MISO can connect to the new endpoint.", ConsoleColor.Yellow);
+            }
+
+            WriteLine();
+
+            if (dryRun)
+            {
+                WriteLine("DRY RUN: nothing was published.", ConsoleColor.Cyan);
+                return 0;
+            }
+
+            if (!Confirm($"Are you sure you want to publish \"{draftName}\" as the live MISO output stream \"{liveName}\"? [y/N] "))
+            {
+                WriteLine("Publish canceled - no changes were made.", ConsoleColor.Yellow);
+                return 1;
+            }
+
+            WriteLine();
+
+            builder.PublishDraftStream(draft, liveName, live, archiveName);
+
+            if (archiveName is not null)
+                WriteLine($"Archived previous live output stream as \"{archiveName}\" (disabled).", ConsoleColor.Green);
+
+            WriteLine($"Published draft output stream \"{draftName}\" as \"{liveName}\" (enabled).", ConsoleColor.Green);
+            WriteLine();
+
+            // Runtime ID is stable across rename and, unlike the acronym, cannot match the archived adapter
+            // that the service is still running under the live name
+            int? runtimeID = builder.GetOutputStreamRuntimeID(draft.ID);
+            bool initialized = false;
+
+            if (runtimeID is null)
+                WriteLine($"WARNING: Failed to find runtime ID for \"{liveName}\" - skipped adapter initialization.", ConsoleColor.Yellow);
+            else
+                initialized = ServiceConsole.InitializeAdapter(Path.Combine(host.InstallPath, HostConsoleExecutableName), HostService, runtimeID.Value, liveName, WriteLine);
+
+            WriteLine();
+
+            if (initialized)
+            {
+                WriteLine($"Live output stream \"{liveName}\" was initialized in {HostService}.", ConsoleColor.Green);
+            }
+            else
+            {
+                WriteLine($"WARNING: Initialization of \"{liveName}\" was not confirmed. The database changes are published; to apply them", ConsoleColor.Yellow);
+                WriteLine($"         now, run \"Initialize {runtimeID?.ToString() ?? liveName}\" in {HostConsoleExecutableName}, or restart the {HostService} service.", ConsoleColor.Yellow);
+            }
+
+            WriteLine();
+            WriteLine($"Run this tool again without -publish to create a new draft for future changes - it will copy stream settings from \"{liveName}\".");
+
+            return 0;
+        }
+
+        private static string NormalizeSettings(string settings)
+        {
+            return (settings ?? string.Empty).ParseKeyValuePairs().JoinKeyValuePairs();
+        }
+
+        private static bool Confirm(string prompt)
+        {
+            Console.Write(prompt);
+            string response = Console.ReadLine()?.Trim();
+            return string.Equals(response, "Y", StringComparison.OrdinalIgnoreCase) || string.Equals(response, "YES", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void ShowUsage()
@@ -242,10 +382,14 @@ namespace MisoLargeLoadStream
             WriteLine();
             WriteLine("Usage:");
             WriteLine("    MisoLargeLoadStream [-output=NAME] [-csv=FILE] [-group=NAME] [-dryrun] [-pause]");
+            WriteLine("    MisoLargeLoadStream -publish [-output=NAME] [-dryrun] [-pause]");
             WriteLine();
             WriteLine($"    -output    Draft output stream name, defaults to {DefaultOutputName}");
             WriteLine($"    -csv       MISO CSV configuration file, defaults to {DefaultCsvFileName} in tool folder");
             WriteLine($"    -group     Device group used to select devices, defaults to {DefaultGroupName}");
+            WriteLine($"    -publish   After confirmation, publishes existing draft as-is: renames any live output stream (draft name with");
+            WriteLine($"               \"{LiveSuffix}\" in place of \"{DraftSuffix}\") to a dated \"{ArchiveSuffix}\" name and disables it, then renames the");
+            WriteLine($"               draft to the live name, enables it and initializes it in {HostService}");
             WriteLine("    -dryrun    Report changes without writing CSV file or database");
             WriteLine("    -pause     Wait for a key press before exiting (automatic when run without arguments)");
         }

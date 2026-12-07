@@ -214,8 +214,11 @@ namespace MisoLargeLoadStream
         /// </summary>
         /// <param name="acronym">Draft output stream acronym.</param>
         /// <param name="outputDevices">Validated MISO output devices.</param>
+        /// <param name="template">
+        /// Existing live output stream, if any, used as source of stream level settings when draft is created.
+        /// </param>
         /// <returns>Draft output stream record.</returns>
-        public OutputStream BuildDraftStream(string acronym, IList<MisoOutputDevice> outputDevices)
+        public OutputStream BuildDraftStream(string acronym, IList<MisoOutputDevice> outputDevices, OutputStream template = null)
         {
             TableOperations<OutputStream> outputStreamTable = new(m_connection);
             OutputStream outputStream = GetOutputStream(acronym);
@@ -253,13 +256,20 @@ namespace MisoLargeLoadStream
                     CreatedBy = m_userID
                 };
 
+                // Carry forward stream level settings, e.g., TCP port and lag time, tuned on the live stream
+                // so that publishing a new draft does not revert them to defaults
+                if (template is not null)
+                    CopyStreamSettings(template, outputStream);
+
                 ApplyRequiredSettings(outputStream);
                 outputStreamTable.AddNewRecord(outputStream);
 
                 outputStream = GetOutputStream(acronym) ??
                     throw new InvalidOperationException($"Failed to lookup newly created output stream \"{acronym}\".");
 
-                m_log($"Created draft output stream \"{acronym}\" (disabled, TCP port {DefaultTcpPort}).");
+                m_log(template is null ?
+                    $"Created draft output stream \"{acronym}\" (disabled, TCP port {DefaultTcpPort})." :
+                    $"Created draft output stream \"{acronym}\" (disabled) with stream settings copied from live output stream \"{template.Acronym}\".");
             }
             else
             {
@@ -355,6 +365,123 @@ namespace MisoLargeLoadStream
             outputStreamTable.UpdateRecord(outputStream);
 
             return outputStream;
+        }
+
+        /// <summary>
+        /// Gets the number of devices and phasors defined for an output stream.
+        /// </summary>
+        public (int devices, int phasors) GetOutputStreamContentCounts(int adapterID)
+        {
+            int devices = m_connection.ExecuteScalar<int>("SELECT COUNT(*) FROM OutputStreamDevice WHERE AdapterID = {0}", adapterID);
+            int phasors = m_connection.ExecuteScalar<int>("SELECT COUNT(*) FROM OutputStreamDevicePhasor WHERE OutputStreamDeviceID IN (SELECT ID FROM OutputStreamDevice WHERE AdapterID = {0})", adapterID);
+
+            return (devices, phasors);
+        }
+
+        /// <summary>
+        /// Gets an output stream acronym, based on <paramref name="acronym"/>, that is not already in use.
+        /// </summary>
+        public string GetUniqueOutputStreamAcronym(string acronym)
+        {
+            string uniqueAcronym = acronym;
+
+            for (int index = 2; GetOutputStream(uniqueAcronym) is not null; index++)
+                uniqueAcronym = $"{acronym}_{index}";
+
+            return uniqueAcronym;
+        }
+
+        /// <summary>
+        /// Gets the runtime ID the host service uses for an output stream adapter.
+        /// </summary>
+        public int? GetOutputStreamRuntimeID(int adapterID)
+        {
+            return m_connection.ExecuteScalar<int?>("SELECT ID FROM Runtime WHERE SourceID = {0} AND SourceTable = {1}", adapterID, "OutputStream");
+        }
+
+        /// <summary>
+        /// Publishes the draft output stream in a single transaction: any existing live output stream is renamed
+        /// to the archive acronym and disabled, then the draft is renamed to the live acronym and enabled.
+        /// </summary>
+        /// <param name="draft">Draft output stream to publish.</param>
+        /// <param name="liveAcronym">Acronym for published live output stream.</param>
+        /// <param name="live">Existing live output stream to archive, if any.</param>
+        /// <param name="archiveAcronym">Acronym for archived output stream, required when <paramref name="live"/> is defined.</param>
+        public void PublishDraftStream(OutputStream draft, string liveAcronym, OutputStream live, string archiveAcronym)
+        {
+            IDbTransaction transaction = m_connection.Connection.BeginTransaction();
+
+            try
+            {
+                DateTime updatedOn = DateTime.UtcNow;
+
+                // Archive first, freeing live acronym
+                if (live is not null)
+                    RenameOutputStream(transaction, live, archiveAcronym, false, updatedOn);
+
+                RenameOutputStream(transaction, draft, liveAcronym, true, updatedOn);
+
+                transaction.Commit();
+            }
+            catch
+            {
+                try
+                {
+                    transaction.Rollback();
+                }
+                catch (Exception ex)
+                {
+                    m_log($"WARNING: Failed to rollback publish transaction: {ex.Message}");
+                }
+
+                throw;
+            }
+            finally
+            {
+                transaction.Dispose();
+            }
+        }
+
+        private void RenameOutputStream(IDbTransaction transaction, OutputStream outputStream, string acronym, bool enabled, DateTime updatedOn)
+        {
+            // Name tracks acronym unless it was customized
+            string name = string.IsNullOrWhiteSpace(outputStream.Name) || outputStream.Name.Equals(outputStream.Acronym, StringComparison.OrdinalIgnoreCase) ? acronym : outputStream.Name;
+
+            using IDbCommand command = m_connection.Connection.CreateCommand();
+            command.Transaction = transaction;
+
+            string sql = m_connection.ParameterizedQueryString("UPDATE OutputStream SET Acronym = {0}, Name = {1}, Enabled = {2}, UpdatedOn = {3}, UpdatedBy = {4} WHERE ID = {5}", "p0", "p1", "p2", "p3", "p4", "p5");
+
+            if (command.ExecuteNonQuery(sql, acronym, name, m_connection.Bool(enabled), updatedOn, m_userID, outputStream.ID) != 1)
+                throw new InvalidOperationException($"Failed to update output stream \"{outputStream.Acronym}\" (ID {outputStream.ID}) - no changes were published.");
+        }
+
+        // Stream level settings that users may tune on the live output stream
+        private static void CopyStreamSettings(OutputStream source, OutputStream target)
+        {
+            target.ConnectionString = source.ConnectionString;
+            target.DataChannel = source.DataChannel;
+            target.CommandChannel = source.CommandChannel;
+            target.IDCode = source.IDCode;
+            target.AutoPublishConfigFrame = source.AutoPublishConfigFrame;
+            target.AutoStartDataChannel = source.AutoStartDataChannel;
+            target.NominalFrequency = source.NominalFrequency;
+            target.LagTime = source.LagTime;
+            target.LeadTime = source.LeadTime;
+            target.UseLocalClockAsRealTime = source.UseLocalClockAsRealTime;
+            target.AllowSortsByArrival = source.AllowSortsByArrival;
+            target.IgnoreBadTimeStamps = source.IgnoreBadTimeStamps;
+            target.TimeResolution = source.TimeResolution;
+            target.AllowPreemptivePublishing = source.AllowPreemptivePublishing;
+            target.PerformTimeReasonabilityCheck = source.PerformTimeReasonabilityCheck;
+            target.DownsamplingMethod = source.DownsamplingMethod;
+            target.DataFormat = source.DataFormat;
+            target.CoordinateFormat = source.CoordinateFormat;
+            target.CurrentScalingValue = source.CurrentScalingValue;
+            target.VoltageScalingValue = source.VoltageScalingValue;
+            target.AnalogScalingValue = source.AnalogScalingValue;
+            target.DigitalMaskValue = source.DigitalMaskValue;
+            target.LoadOrder = source.LoadOrder;
         }
 
         // Settings required for MISO, reapplied on every run
