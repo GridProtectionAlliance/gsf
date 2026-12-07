@@ -360,17 +360,22 @@ namespace MisoLargeLoadStream
             if (string.IsNullOrWhiteSpace(outputStream.CommandChannel))
                 outputStream.CommandChannel = $"port={DefaultTcpPort}; interface=0.0.0.0";
 
-            // MISO labels must be used exactly as defined, so no phase suffixes or space replacements
             Dictionary<string, string> settings = (outputStream.ConnectionString ?? string.Empty).ParseKeyValuePairs();
 
             foreach (string key in settings.Keys.Where(key =>
                 key.Equals("addPhaseLabelSuffix", StringComparison.OrdinalIgnoreCase) ||
-                key.Equals("replaceWithSpaceChar", StringComparison.OrdinalIgnoreCase)).ToArray())
+                key.Equals("replaceWithSpaceChar", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("RoundToNearestTimestamp", StringComparison.OrdinalIgnoreCase)).ToArray())
             {
                 settings.Remove(key);
             }
 
+            // MISO labels must be used exactly as defined, so no phase suffixes or space replacements
             settings["addPhaseLabelSuffix"] = "false";
+
+            // Round incoming timestamps to nearest frame so slightly offset device timestamps align to 60 fps output frames
+            settings["RoundToNearestTimestamp"] = "True";
+
             outputStream.ConnectionString = settings.JoinKeyValuePairs();
 
             outputStream.UpdatedOn = DateTime.UtcNow;
