@@ -54,7 +54,7 @@ namespace MisoLargeLoadStream
         /// <exception cref="InvalidDataException">File format is invalid.</exception>
         public static List<MisoConfigRow> Read(string fileName)
         {
-            List<MisoConfigRow> rows = new();
+            List<MisoConfigRow> rows = [];
 
             if (!File.Exists(fileName))
                 return rows;
@@ -84,7 +84,8 @@ namespace MisoLargeLoadStream
                             columnIndexes[column] = j;
                     }
 
-                    string[] missingColumns = s_columns.Where(column => column != nameof(MisoConfigRow.Status) && !columnIndexes.ContainsKey(column)).ToArray();
+                    Dictionary<string, int> indexes = columnIndexes;
+                    string[] missingColumns = [.. s_columns.Where(column => column != nameof(MisoConfigRow.Status) && !indexes.ContainsKey(column))];
 
                     if (missingColumns.Length > 0)
                         throw new InvalidDataException($"MISO configuration file \"{fileName}\" header is missing required column(s): {string.Join(", ", missingColumns)}");
@@ -92,8 +93,10 @@ namespace MisoLargeLoadStream
                     continue;
                 }
 
-                string getField(string column) =>
-                    columnIndexes.TryGetValue(column, out int index) && index < fields.Count ? fields[index].Trim() : string.Empty;
+                string getField(string column)
+                {
+                    return columnIndexes.TryGetValue(column, out int index) && index < fields.Count ? fields[index].Trim() : string.Empty;
+                }
 
                 string include = getField(nameof(MisoConfigRow.Include));
 
@@ -184,12 +187,12 @@ namespace MisoLargeLoadStream
                 using FileStream stream = new(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using StreamReader reader = new(stream, Encoding.UTF8, true);
 
-                List<string> lines = new();
+                List<string> lines = [];
 
                 while (reader.ReadLine() is { } line)
                     lines.Add(line);
 
-                return lines.ToArray();
+                return [.. lines];
             }
             catch (IOException ex)
             {
@@ -197,13 +200,15 @@ namespace MisoLargeLoadStream
             }
         }
 
-        private static bool ParseInclude(string value) =>
-            value.Length > 0 && (char.ToUpperInvariant(value[0]) == 'Y' || char.ToUpperInvariant(value[0]) == 'T' || value == "1");
+        private static bool ParseInclude(string value)
+        {
+            return value.Length > 0 && (char.ToUpperInvariant(value[0]) == 'Y' || char.ToUpperInvariant(value[0]) == 'T' || value == "1");
+        }
 
-        // Parses a CSV line with RFC 4180 style quoting
+        // Parses a CSV line with RFC-4180 style quoting
         private static List<string> ParseLine(string line)
         {
-            List<string> fields = new();
+            List<string> fields = [];
             StringBuilder field = new();
             bool inQuotes = false;
 
@@ -230,18 +235,18 @@ namespace MisoLargeLoadStream
                         field.Append(c);
                     }
                 }
-                else if (c == '"')
+                else switch (c)
                 {
-                    inQuotes = true;
-                }
-                else if (c == ',')
-                {
-                    fields.Add(field.ToString());
-                    field.Clear();
-                }
-                else
-                {
-                    field.Append(c);
+                    case '"':
+                        inQuotes = true;
+                        break;
+                    case ',':
+                        fields.Add(field.ToString());
+                        field.Clear();
+                        break;
+                    default:
+                        field.Append(c);
+                        break;
                 }
             }
 

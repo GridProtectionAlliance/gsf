@@ -53,22 +53,25 @@ namespace MisoLargeLoadStream
     {
         private static readonly StringComparer s_comparer = StringComparer.OrdinalIgnoreCase;
 
-        private MisoConfiguration(List<MisoConfigRow> rows) => Rows = rows;
+        private MisoConfiguration(List<MisoConfigRow> rows)
+        {
+            Rows = rows;
+        }
 
         /// <summary>All configuration rows, in file order.</summary>
         public List<MisoConfigRow> Rows { get; }
 
         /// <summary>Changes applied to configuration file rows during merge.</summary>
-        public List<string> Changes { get; } = new();
+        public List<string> Changes { get; } = [];
 
         /// <summary>Validation errors - any error prevents output stream update.</summary>
-        public List<string> Errors { get; } = new();
+        public List<string> Errors { get; } = [];
 
         /// <summary>Validation warnings.</summary>
-        public List<string> Warnings { get; } = new();
+        public List<string> Warnings { get; } = [];
 
         /// <summary>Devices to include in output stream, available after successful validation.</summary>
-        public List<MisoOutputDevice> OutputDevices { get; } = new();
+        public List<MisoOutputDevice> OutputDevices { get; } = [];
 
         /// <summary>Gets flag that determines if file rows were changed by merge.</summary>
         public bool IsModified => Changes.Count > 0;
@@ -82,7 +85,7 @@ namespace MisoLargeLoadStream
         /// <param name="phasors">Phasors for selected devices, keyed by device ID.</param>
         public static MisoConfiguration Merge(List<MisoConfigRow> existingRows, IReadOnlyCollection<Device> groupDevices, ILookup<int, Phasor> phasors)
         {
-            MisoConfiguration configuration = new(new List<MisoConfigRow>());
+            MisoConfiguration configuration = new([]);
             List<MisoConfigRow> rows = configuration.Rows;
             List<string> changes = configuration.Changes;
 
@@ -189,7 +192,7 @@ namespace MisoLargeLoadStream
                 Device device = deviceRows.First().Device;
 
                 // All rows for a source device, regardless of status, share station name and ID code
-                MisoConfigRow[] allDeviceRows = Rows.Where(row => s_comparer.Equals(row.SourceDevice, deviceRows.Key)).ToArray();
+                MisoConfigRow[] allDeviceRows = [.. Rows.Where(row => s_comparer.Equals(row.SourceDevice, deviceRows.Key))];
 
                 string stationName = allDeviceRows.Select(row => row.MisoStationName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
 
@@ -262,20 +265,24 @@ namespace MisoLargeLoadStream
         // Active rows first, grouped by device in MISO output order, then rows needing attention
         private void SortRows()
         {
-            static int statusOrder(MisoConfigRow row) => row.Status switch
+            static int statusOrder(MisoConfigRow row)
             {
-                RowStatus.Active => 0,
-                RowStatus.SourceMissing => 1,
-                _ => 2
-            };
+                return row.Status switch
+                {
+                    RowStatus.Active => 0,
+                    RowStatus.SourceMissing => 1,
+                    _ => 2
+                };
+            }
 
-            List<MisoConfigRow> sorted = Rows
-                .OrderBy(statusOrder)
-                .ThenBy(row => row.SourceDevice, s_comparer)
-                .ThenBy(row => MisoNaming.GetTypeSortOrder(row.Type))
-                .ThenBy(row => row.Phasor?.SourceIndex ?? int.MaxValue)
-                .ThenBy(row => row.SourcePhasor, s_comparer)
-                .ToList();
+            List<MisoConfigRow> sorted =
+            [
+                .. Rows.OrderBy(statusOrder)
+                    .ThenBy(row => row.SourceDevice, s_comparer)
+                    .ThenBy(row => MisoNaming.GetTypeSortOrder(row.Type))
+                    .ThenBy(row => row.Phasor?.SourceIndex ?? int.MaxValue)
+                    .ThenBy(row => row.SourcePhasor, s_comparer)
+            ];
 
             Rows.Clear();
             Rows.AddRange(sorted);
@@ -298,7 +305,7 @@ namespace MisoLargeLoadStream
             {
                 string sourceDevice = deviceRows.Key;
                 Device device = deviceRows.First().Device;
-                MisoConfigRow[] includedRows = deviceRows.Where(row => row.Include).ToArray();
+                MisoConfigRow[] includedRows = [.. deviceRows.Where(row => row.Include)];
 
                 if (includedRows.Length == 0)
                 {
@@ -309,8 +316,8 @@ namespace MisoLargeLoadStream
                 int errorCount = Errors.Count;
 
                 // Station name and ID code must be consistent across all rows of a device
-                string[] deviceStationNames = deviceRows.Select(row => row.MisoStationName).Distinct(s_comparer).ToArray();
-                string[] deviceIDCodes = deviceRows.Select(row => row.MisoIDCode).Distinct(s_comparer).ToArray();
+                string[] deviceStationNames = [.. deviceRows.Select(row => row.MisoStationName).Distinct(s_comparer)];
+                string[] deviceIDCodes = [.. deviceRows.Select(row => row.MisoIDCode).Distinct(s_comparer)];
 
                 if (deviceStationNames.Length > 1)
                     Errors.Add($"Device \"{sourceDevice}\" rows define different MISO station names ({string.Join(", ", deviceStationNames)}) - all rows for a device must use the same station name.");
@@ -331,17 +338,11 @@ namespace MisoLargeLoadStream
                     stationNames[stationName] = sourceDevice;
 
                 if (!ushort.TryParse(deviceIDCodes[0], out ushort idCode) || idCode == 0)
-                {
                     Errors.Add($"Device \"{sourceDevice}\" MISO ID code \"{deviceIDCodes[0]}\" is invalid - must be a number from 1 to {ushort.MaxValue}.");
-                }
                 else if (idCodes.TryGetValue(idCode, out otherDevice))
-                {
                     Errors.Add($"Device \"{sourceDevice}\" MISO ID code {idCode} is already used by device \"{otherDevice}\" - ID codes must be unique.");
-                }
                 else
-                {
                     idCodes[idCode] = sourceDevice;
-                }
 
                 // Validate included phasor channel names
                 HashSet<string> signalNames = new(s_comparer);
@@ -385,11 +386,7 @@ namespace MisoLargeLoadStream
                     Device = device,
                     IDCode = idCode,
                     StationName = stationName,
-                    Phasors = includedRows
-                        .OrderBy(row => MisoNaming.GetTypeSortOrder(row.Type))
-                        .ThenBy(row => row.MisoSignalName.Substring(13, 1))
-                        .ThenBy(row => row.Phasor.SourceIndex)
-                        .ToList()
+                    Phasors = [.. includedRows.OrderBy(row => MisoNaming.GetTypeSortOrder(row.Type)).ThenBy(row => row.MisoSignalName.Substring(13, 1)).ThenBy(row => row.Phasor.SourceIndex)]
                 });
             }
 

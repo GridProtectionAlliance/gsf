@@ -51,7 +51,7 @@ namespace MisoLargeLoadStream
         /// <summary>
         /// Phasor measurement types required by MISO, in MISO defined output order.
         /// </summary>
-        public static readonly string[] RequiredTypes = { "VA", "VB", "VC", "V1", "IA", "IB", "IC", "I1" };
+        public static readonly string[] RequiredTypes = ["VA", "VB", "VC", "V1", "IA", "IB", "IC", "I1"];
 
         private static readonly Regex s_stationNamePattern = new($"^[A-Z0-9{PadChar}]{{{NameLength}}}$", RegexOptions.Compiled);
 
@@ -87,8 +87,10 @@ namespace MisoLargeLoadStream
         /// <summary>
         /// Determines if measurement type is required by MISO.
         /// </summary>
-        public static bool IsRequiredType(string typeCode) =>
-            RequiredTypes.Contains(typeCode, StringComparer.OrdinalIgnoreCase);
+        public static bool IsRequiredType(string typeCode)
+        {
+            return RequiredTypes.Contains(typeCode, StringComparer.OrdinalIgnoreCase);
+        }
 
         /// <summary>
         /// Gets the MISO defined sort order for a measurement type.
@@ -120,8 +122,10 @@ namespace MisoLargeLoadStream
         /// <summary>
         /// Formats nominal voltage in kV as a three-character, right-justified number, e.g., 069, 345.
         /// </summary>
-        public static string FormatNominalVoltage(int baseKV) =>
-            Math.Max(0, Math.Min(999, baseKV)).ToString("000");
+        public static string FormatNominalVoltage(int baseKV)
+        {
+            return Math.Max(0, Math.Min(999, baseKV)).ToString("000");
+        }
 
         /// <summary>
         /// Generates a proxy PMU station name from source device acronym: 14 characters of acronym + 2-digit device ID.
@@ -146,19 +150,25 @@ namespace MisoLargeLoadStream
         /// <summary>
         /// Generates a proxy channel name: location + nominal kV + device name (from source device acronym) + sequence + type.
         /// </summary>
-        public static string ProxySignalName(string deviceAcronym, int baseKV, int sequence, string typeCode) =>
-            $"{DefaultLocation}{FormatNominalVoltage(baseKV)}{ToSegment(deviceAcronym, 9)}{Math.Max(1, Math.Min(9, sequence))}{typeCode}";
+        public static string ProxySignalName(string deviceAcronym, int baseKV, int sequence, string typeCode)
+        {
+            return $"{DefaultLocation}{FormatNominalVoltage(baseKV)}{ToSegment(deviceAcronym, 9)}{Math.Max(1, Math.Min(9, sequence))}{typeCode}";
+        }
 
         /// <summary>
         /// Determines if station name meets MISO naming format.
         /// </summary>
-        public static bool IsValidStationName(string stationName) =>
-            stationName is not null && s_stationNamePattern.IsMatch(stationName);
+        public static bool IsValidStationName(string stationName)
+        {
+            return stationName is not null && s_stationNamePattern.IsMatch(stationName);
+        }
 
         /// <summary>
         /// Determines if channel name meets MISO naming format.
         /// </summary>
-        public static bool IsValidSignalName(string signalName) =>
-            signalName is not null && s_signalNamePattern.IsMatch(signalName);
+        public static bool IsValidSignalName(string signalName)
+        {
+            return signalName is not null && s_signalNamePattern.IsMatch(signalName);
+        }
     }
 }

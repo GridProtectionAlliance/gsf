@@ -45,10 +45,10 @@ namespace MisoLargeLoadStream
     /// </summary>
     public sealed class MisoConfigRow
     {
-        /// <summary>Entergy source device acronym (row key, part 1).</summary>
+        /// <summary>Source device acronym (row key, part 1).</summary>
         public string SourceDevice { get; set; }
 
-        /// <summary>Entergy source phasor label (row key, part 2).</summary>
+        /// <summary>Source phasor label (row key, part 2).</summary>
         public string SourcePhasor { get; set; }
 
         /// <summary>MISO measurement type identifier derived from source phasor, e.g., VA or I1 (tool maintained).</summary>
@@ -85,8 +85,6 @@ namespace MisoLargeLoadStream
         public bool IsActive => Status == RowStatus.Active;
 
         /// <summary>Gets a short description of the row for messages.</summary>
-        public string Description => LineNumber > 0 ?
-            $"line {LineNumber} ({SourceDevice} / {SourcePhasor})" :
-            $"{SourceDevice} / {SourcePhasor}";
+        public string Description => LineNumber > 0 ? $"line {LineNumber} ({SourceDevice} / {SourcePhasor})" : $"{SourceDevice} / {SourcePhasor}";
     }
 }

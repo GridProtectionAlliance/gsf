@@ -70,9 +70,10 @@ namespace MisoLargeLoadStream
             m_log = log;
         }
 
-        private int VirtualProtocolID => m_virtualProtocolID ??=
-            m_connection.ExecuteScalar<int?>("SELECT ID FROM Protocol WHERE Acronym = {0}", "VirtualInput") ??
-            throw new InvalidOperationException("Failed to find \"VirtualInput\" protocol in configuration database - cannot manage device groups.");
+        private int VirtualProtocolID
+        {
+            get { return m_virtualProtocolID ??= m_connection.ExecuteScalar<int?>("SELECT ID FROM Protocol WHERE Acronym = {0}", "VirtualInput") ?? throw new InvalidOperationException("Failed to find \"VirtualInput\" protocol in configuration database - cannot manage device groups."); }
+        }
 
         /// <summary>
         /// Gets the MISO device group, creating it if it does not exist.
@@ -139,7 +140,7 @@ namespace MisoLargeLoadStream
         /// </summary>
         public List<Device> GetGroupDevices(Device group)
         {
-            List<Device> devices = new();
+            List<Device> devices = [];
 
             if (group is null)
                 return devices;
@@ -173,6 +174,7 @@ namespace MisoLargeLoadStream
                     continue;
                 }
 
+                // UI should prevent this, but we check anyway
                 if (device.IsConcentrator)
                 {
                     m_log($"WARNING: Device group \"{group.Acronym}\" contains concentrator \"{device.Acronym}\" - only stand-alone devices are supported, skipped.");
@@ -182,7 +184,7 @@ namespace MisoLargeLoadStream
                 devices.Add(device);
             }
 
-            return devices.OrderBy(device => device.Acronym, StringComparer.OrdinalIgnoreCase).ToList();
+            return [.. devices.OrderBy(device => device.Acronym, StringComparer.OrdinalIgnoreCase)];
         }
 
         /// <summary>
@@ -201,8 +203,10 @@ namespace MisoLargeLoadStream
         /// <summary>
         /// Gets existing output stream with specified acronym, if any.
         /// </summary>
-        public OutputStream GetOutputStream(string acronym) =>
-            new TableOperations<OutputStream>(m_connection).QueryRecordWhere("NodeID = {0} AND Acronym = {1}", m_nodeID, acronym);
+        public OutputStream GetOutputStream(string acronym)
+        {
+            return new TableOperations<OutputStream>(m_connection).QueryRecordWhere("NodeID = {0} AND Acronym = {1}", m_nodeID, acronym);
+        }
 
         /// <summary>
         /// Creates or updates the draft output stream, rebuilding all of its devices, phasors and measurements
@@ -289,7 +293,7 @@ namespace MisoLargeLoadStream
             {
                 Device device = outputDevice.Device;
                 string stationName = outputDevice.StationName;
-                Measurement[] measurements = measurementTable.QueryRecordsWhere("DeviceID = {0}", device.ID).ToArray();
+                Measurement[] measurements = [.. measurementTable.QueryRecordsWhere("DeviceID = {0}", device.ID)];
 
                 outputStreamDeviceTable.AddNewRecord(new OutputStreamDevice
                 {
@@ -309,7 +313,7 @@ namespace MisoLargeLoadStream
                 OutputStreamDevice outputStreamDevice = outputStreamDeviceTable.QueryRecordWhere("AdapterID = {0} AND Acronym = {1}", adapterID, stationName) ??
                     throw new InvalidOperationException($"Failed to lookup newly created output stream device \"{stationName}\".");
 
-                // Status flags, frequency and dF/dt map to standard IEEE C37.118 STAT, FREQ and DFREQ fields
+                // Status flags, frequency and dF/dt map to standard IEEE C37.118 STAT, FREQ and ROCOF fields
                 AddOutputMeasurement(outputStreamMeasurementTable, adapterID, device, $"{stationName}-SF", FindMeasurement(measurements, signalTypes["FLAG"]), "status flags");
                 AddOutputMeasurement(outputStreamMeasurementTable, adapterID, device, $"{stationName}-FQ", FindMeasurement(measurements, signalTypes["FREQ"]), "frequency");
                 AddOutputMeasurement(outputStreamMeasurementTable, adapterID, device, $"{stationName}-DF", FindMeasurement(measurements, signalTypes["DFDT"]), "dF/dt");
@@ -403,8 +407,10 @@ namespace MisoLargeLoadStream
             return signalTypes;
         }
 
-        private static Measurement FindMeasurement(IEnumerable<Measurement> measurements, int signalTypeID, int? phasorSourceIndex = null) =>
-            measurements.FirstOrDefault(measurement => measurement.SignalTypeID == signalTypeID && (phasorSourceIndex is null || measurement.PhasorSourceIndex == phasorSourceIndex));
+        private static Measurement FindMeasurement(IEnumerable<Measurement> measurements, int signalTypeID, int? phasorSourceIndex = null)
+        {
+            return measurements.FirstOrDefault(measurement => measurement.SignalTypeID == signalTypeID && (phasorSourceIndex is null || measurement.PhasorSourceIndex == phasorSourceIndex));
+        }
 
         private void AddOutputMeasurement(TableOperations<OutputStreamMeasurement> outputStreamMeasurementTable, int adapterID, Device device, string signalReference, Measurement measurement, string description)
         {

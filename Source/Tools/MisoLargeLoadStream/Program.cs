@@ -41,7 +41,7 @@ namespace MisoLargeLoadStream
     /// </summary>
     internal static class Program
     {
-        private const string DefaultOutputName = "MISO_LL_OUTPUT_DRAFT";
+        private const string DefaultOutputName = "MISO_LLOUT_DRAFT";
         private const string DefaultGroupName = "MISO_LARGE_LOADS";
         private const string DefaultGroupDescription = "MISO Large Loads";
         private const string DefaultCsvFileName = "MisoLargeLoads.csv";
