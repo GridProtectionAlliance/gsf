@@ -93,10 +93,6 @@ namespace MisoLargeLoadStream
 
         private static readonly Regex s_partCharacters = new($"^[A-Z0-9{PadChar}]*$", RegexOptions.Compiled);
 
-        // Legacy full name patterns, used to split names from older CSV configuration files
-        private static readonly Regex s_legacyStationName = new($"^([A-Z0-9{PadChar}]{{4}})([A-Z0-9{PadChar}]{{10}})([0-9]{{2}})$", RegexOptions.Compiled);
-        private static readonly Regex s_legacySignalName = new($"^([A-Z])([0-9]{{3}})([A-Z0-9{PadChar}]{{9}})([0-9])([A-Z][A-Z0-9])$", RegexOptions.Compiled);
-
         /// <summary>
         /// Determines if source key is the frequency or ROCOF key, rather than a phasor label.
         /// </summary>
@@ -287,35 +283,6 @@ namespace MisoLargeLoadStream
         public static string ProxyEmsDevice(string deviceAcronym)
         {
             return ToSegment(deviceAcronym, EmsDeviceLength);
-        }
-
-        /// <summary>
-        /// Splits a legacy 16-character station name into control area, EMS station and device ID parts.
-        /// </summary>
-        public static bool TrySplitStationName(string stationName, out string controlArea, out string emsStation, out string deviceID)
-        {
-            Match match = s_legacyStationName.Match((stationName ?? string.Empty).Trim().ToUpperInvariant());
-
-            controlArea = match.Success ? match.Groups[1].Value : null;
-            emsStation = match.Success ? match.Groups[2].Value : null;
-            deviceID = match.Success ? match.Groups[3].Value : null;
-
-            return match.Success;
-        }
-
-        /// <summary>
-        /// Splits a legacy 16-character signal name into location, nominal kV, EMS device and sequence parts.
-        /// </summary>
-        public static bool TrySplitSignalName(string signalName, out string location, out string nominalKV, out string emsDevice, out string sequence)
-        {
-            Match match = s_legacySignalName.Match((signalName ?? string.Empty).Trim().ToUpperInvariant());
-
-            location = match.Success ? match.Groups[1].Value : null;
-            nominalKV = match.Success ? match.Groups[2].Value : null;
-            emsDevice = match.Success ? match.Groups[3].Value : null;
-            sequence = match.Success ? match.Groups[4].Value : null;
-
-            return match.Success;
         }
 
         /// <summary>

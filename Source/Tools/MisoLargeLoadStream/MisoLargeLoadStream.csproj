@@ -67,7 +67,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="HostConfiguration.cs" />
-    <Compile Include="LegacyCsvFile.cs" />
     <Compile Include="MisoConfigRow.cs" />
     <Compile Include="MisoConfiguration.cs" />
     <Compile Include="MisoNaming.cs" />

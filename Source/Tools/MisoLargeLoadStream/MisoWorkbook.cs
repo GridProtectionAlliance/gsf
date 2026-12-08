@@ -59,7 +59,7 @@ namespace MisoLargeLoadStream
         // Hidden defined name holding workbook layout version - increment LayoutVersion whenever columns, protection,
         // validation or formatting change so that workbooks created by earlier tool versions are rewritten
         private const string LayoutName = "MisoWorkbookLayout";
-        private const int LayoutVersion = 4;
+        private const int LayoutVersion = 1;
         private const uint BandRow = 1;
         private const uint InstructionsRow = 2;
         private const uint HeaderRow = 3;
@@ -127,7 +127,7 @@ namespace MisoLargeLoadStream
 
                 new() { Name = nameof(MisoConfigRow.Include), Kind = ColumnKind.User, Width = 9, DataStyle = Style.DataUserCenter,
                     Instructions = $"Y or N\n\n{MisoNaming.FrequencyKey} / {MisoNaming.RocofKey}\nare always Y",
-                    Get = row => row.Include ? "Y" : "N", Set = (row, value) => { row.Include = LegacyCsvFile.ParseInclude(value); row.IncludeDefined = value.Trim().Length > 0; } },
+                    Get = row => row.Include ? "Y" : "N", Set = (row, value) => { row.Include = ParseInclude(value); row.IncludeDefined = value.Trim().Length > 0; } },
 
                 new() { Name = nameof(MisoConfigRow.MisoIDCode), Kind = ColumnKind.User, Width = 12, DataStyle = Style.DataUserCenter, Numeric = true, FollowStyle = Style.DataFollowCenter,
                     Instructions = "MISO assigned PMU\nID code\nnumber 1-65535\n\nedit first device row,\nother rows follow",
@@ -299,27 +299,24 @@ namespace MisoLargeLoadStream
             // between device rows was corrected, layout is reported as out of date so workbook is rewritten with formulas restored
             int[] followColumns = [.. s_columns.Where(column => column.FollowStyle is not null).Select(column => columnIndexes[column.Name])];
             ColumnDefinition[] editableFollowColumns = [.. s_columns.Where(column => column.SetFollows is not null)];
-            Dictionary<string, MisoConfigRow> firstDeviceRows = new(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> devices = new(StringComparer.OrdinalIgnoreCase);
 
             foreach (MisoConfigRow row in rows)
             {
-                if (!firstDeviceRows.TryGetValue(row.SourceDevice ?? string.Empty, out MisoConfigRow firstRow))
-                {
-                    firstDeviceRows[row.SourceDevice ?? string.Empty] = row;
+                // First row of each device holds device level values
+                if (devices.Add(row.SourceDevice ?? string.Empty))
                     continue;
-                }
 
                 if (followColumns.Any(columnIndex => !formulaCells.Contains(FormulaCellKey((uint)row.LineNumber, columnIndex))))
                     layoutCurrent = false;
 
-                // Editable columns follow device's first row where workbook has a formula - earlier layouts had no formulas, so
-                // there a blank value, or one matching device's first row, is taken as following it
+                // Editable columns follow device's first row where workbook has a formula
                 foreach (ColumnDefinition column in editableFollowColumns)
                 {
                     bool hasFormula = formulaCells.Contains(FormulaCellKey((uint)row.LineNumber, columnIndexes[column.Name]));
                     string value = column.Get(row) ?? string.Empty;
 
-                    column.SetFollows(row, hasFormula || version < 4 && (value.Length == 0 || string.Equals(value, column.Get(firstRow), StringComparison.OrdinalIgnoreCase)));
+                    column.SetFollows(row, hasFormula);
 
                     // A blank value without formula, e.g., a cleared cell, is rewritten with formula restored
                     if (!hasFormula && value.Length == 0)
@@ -328,6 +325,12 @@ namespace MisoLargeLoadStream
             }
 
             return rows;
+        }
+
+        private static bool ParseInclude(string value)
+        {
+            value = (value ?? string.Empty).Trim();
+            return value.Length > 0 && (char.ToUpperInvariant(value[0]) == 'Y' || char.ToUpperInvariant(value[0]) == 'T' || value == "1");
         }
 
         private static long FormulaCellKey(uint rowIndex, int columnIndex) => ((long)rowIndex << 16) | (uint)columnIndex;

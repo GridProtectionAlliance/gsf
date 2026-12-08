@@ -24,11 +24,13 @@
 using System;
 using System.Collections.Generic;
 using System.Configuration;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using GSF;
 using GSF.ComponentModel.DataAnnotations;
+using GSF.Configuration;
 using GSF.Console;
 using GSF.Data;
 using GSF.Identity;
@@ -52,8 +54,10 @@ namespace MisoLargeLoadStream
         private const string DefaultGroupName = "MISO_LARGE_LOADS";
         private const string DefaultGroupDescription = "MISO Large Loads";
         private const string DefaultConfigFileName = "MisoLargeLoads.xlsx";
-        private const string DefaultLegacyCsvFileName = "MisoLargeLoads.csv";
+        private const string SettingsCategory = "applicationSettings";
         private const string ControlAreaSetting = "MisoControlArea";
+        private const string FramesPerSecondSetting = "DraftFramesPerSecond";
+        private const string CommandChannelSetting = "DraftCommandChannel";
         private const string DefaultUserID = "AUTOGEN";
 
         private static int Main()
@@ -97,7 +101,6 @@ namespace MisoLargeLoadStream
             string outputName = (args.TryGetValue("output", out string setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultOutputName).Trim().ToUpperInvariant();
             string groupName = (args.TryGetValue("group", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultGroupName).Trim().ToUpperInvariant();
             string configFileName = FilePath.GetAbsolutePath(args.TryGetValue("config", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultConfigFileName);
-            string legacyCsvFileName = FilePath.GetAbsolutePath(args.TryGetValue("csv", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultLegacyCsvFileName);
             bool dryRun = args.Exists("dryrun");
             bool publish = args.Exists("publish");
 
@@ -110,14 +113,10 @@ namespace MisoLargeLoadStream
             if (!string.Equals(Path.GetExtension(configFileName), ".xlsx", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException($"MISO configuration file \"{configFileName}\" must be an Excel .xlsx workbook.");
 
-            // Station name characters 1-4, MISO EMS model control area, e.g., MISO or EES_
-            string controlArea = (ConfigurationManager.AppSettings[ControlAreaSetting] ?? MisoNaming.DefaultControlArea).Trim().ToUpperInvariant();
-            string controlAreaError = MisoNaming.CheckControlArea(controlArea);
+            // Tool settings: default control area for new devices, and draft output stream frame rate and TCP command channel
+            (string controlArea, int framesPerSecond, string commandChannel) = LoadSettings();
 
-            if (controlAreaError is not null)
-                throw new ConfigurationErrorsException($"{controlAreaError} Correct the \"{ControlAreaSetting}\" setting in \"{AppDomain.CurrentDomain.SetupInformation.ConfigurationFile}\".");
-
-            // Published names derive from draft name, e.g., MISO_LLOUT_DRAFT -> MISO_LLOUT_LIVE / MISO_LLOUT_ARCHIVE_yyyyMMdd_HHmmss
+            // Published names derive from draft name, e.g., MISO_LLOUT_DRAFT -> MISO_LLOUT_LIVE -> MISO_LLOUT_ARCHIVE_yyyyMMdd_HHmmss
             string baseName = outputName.EndsWith(DraftSuffix, StringComparison.Ordinal) && outputName.Length > DraftSuffix.Length ? outputName.Substring(0, outputName.Length - DraftSuffix.Length) : outputName;
             string liveName = $"{baseName}{LiveSuffix}";
             string archiveBaseName = $"{baseName}{ArchiveSuffix}";
@@ -140,11 +139,29 @@ namespace MisoLargeLoadStream
             }
 
             WriteLine($"Draft output stream:  {outputName}");
+
+            if (!publish)
+            {
+                WriteLine($"Draft frame rate:     {framesPerSecond} fps");
+                WriteLine($"Draft TCP channel:    {(commandChannel.Length > 0 ? commandChannel : "(kept from existing draft or live stream)")}");
+            }
+
             WriteLine($"Live output stream:   {liveName}");
             WriteLine();
 
+            if (!publish && framesPerSecond != DraftStreamBuilder.DefaultFramesPerSecond)
+            {
+                WriteLine($"WARNING: \"{FramesPerSecondSetting}\" is {framesPerSecond} fps - MISO BPM-033 requires {DraftStreamBuilder.DefaultFramesPerSecond} fps.", ConsoleColor.Yellow);
+                WriteLine();
+            }
+
             using AdoDataConnection connection = new(host.ConnectionString, host.DataProviderString);
-            DraftStreamBuilder builder = new(connection, host.NodeID, UserInfo.CurrentUserID ?? DefaultUserID, message => WriteLine(message, message.StartsWith("WARNING") ? ConsoleColor.Yellow : null));
+
+            DraftStreamBuilder builder = new(connection, host.NodeID, UserInfo.CurrentUserID ?? DefaultUserID, message => WriteLine(message, message.StartsWith("WARNING") ? ConsoleColor.Yellow : null))
+            {
+                FramesPerSecond = framesPerSecond,
+                CommandChannel = commandChannel
+            };
 
             // Publish existing draft as-is, i.e., what was last generated and reviewed, without rebuilding it
             if (publish)
@@ -170,25 +187,9 @@ namespace MisoLargeLoadStream
 
             WriteLine($"Device group \"{groupName}\" has {devices.Count:N0} selected device(s){(devices.Count > 0 ? $": {string.Join(", ", devices.Select(device => device.Acronym))}" : ".")}");
 
-            // Merge device group selection into MISO configuration, importing CSV from earlier tool versions when there is no workbook yet
+            // Merge device group selection into MISO configuration workbook
             bool workbookExists = File.Exists(configFileName);
-            List<MisoConfigRow> existingRows;
-            bool layoutCurrent = false;
-
-            if (workbookExists)
-            {
-                existingRows = MisoWorkbook.Read(configFileName, out layoutCurrent);
-            }
-            else
-            {
-                existingRows = LegacyCsvFile.Read(legacyCsvFileName);
-
-                if (existingRows.Count > 0)
-                {
-                    WriteLine();
-                    WriteLine($"Importing {existingRows.Count:N0} row(s) from earlier MISO CSV configuration \"{legacyCsvFileName}\" - full names are split into naming parts.", ConsoleColor.Cyan);
-                }
-            }
+            List<MisoConfigRow> existingRows = MisoWorkbook.Read(configFileName, out bool layoutCurrent);
 
             if (devices.Count == 0 && existingRows.Count == 0)
             {
@@ -420,22 +421,60 @@ namespace MisoLargeLoadStream
             WriteLine("Creates / updates a disabled draft IEEE C37.118 output stream for MISO large load PMU requirements.");
             WriteLine();
             WriteLine("Usage:");
-            WriteLine("    MisoLargeLoadStream [-output=NAME] [-config=FILE] [-group=NAME] [-csv=FILE] [-dryrun] [-pause]");
+            WriteLine("    MisoLargeLoadStream [-output=NAME] [-config=FILE] [-group=NAME] [-dryrun] [-pause]");
             WriteLine("    MisoLargeLoadStream -publish [-output=NAME] [-dryrun] [-pause]");
             WriteLine();
             WriteLine($"    -output    Draft output stream name, defaults to {DefaultOutputName}");
             WriteLine($"    -config    MISO configuration workbook (.xlsx), defaults to {DefaultConfigFileName} in tool folder");
             WriteLine($"    -group     Device group used to select devices, defaults to {DefaultGroupName}");
-            WriteLine($"    -csv       CSV from earlier tool versions, imported once when workbook does not exist yet, defaults to");
-            WriteLine($"               {DefaultLegacyCsvFileName} in tool folder");
-            WriteLine($"    -publish   After confirmation, publishes existing draft as-is: renames any live output stream (draft name with");
+            WriteLine( "    -publish   After confirmation, publishes existing draft as-is: renames any live output stream (draft name with");
             WriteLine($"               \"{LiveSuffix}\" in place of \"{DraftSuffix}\") to a dated \"{ArchiveSuffix}\" name and disables it, then renames the");
             WriteLine($"               draft to the live name, enables it and initializes it in {HostService}");
-            WriteLine("    -dryrun    Report changes without writing workbook or database");
-            WriteLine("    -pause     Wait for a key press before exiting (automatic when run without arguments)");
+            WriteLine( "    -dryrun    Report changes without writing workbook or database");
+            WriteLine( "    -pause     Wait for a key press before exiting (automatic when run without arguments)");
             WriteLine();
             WriteLine($"Station name characters 1-4 (StnControlArea) default to the \"{ControlAreaSetting}\" setting in MisoLargeLoadStream.exe.config,");
             WriteLine($"itself defaulting to {MisoNaming.DefaultControlArea}; change StnControlArea in the workbook for a device in a different control area.");
+            WriteLine();
+            WriteLine($"Draft frame rate and TCP command channel come from the \"{FramesPerSecondSetting}\" (default {DraftStreamBuilder.DefaultFramesPerSecond}) and");
+            WriteLine($"\"{CommandChannelSetting}\" (default \"{DraftStreamBuilder.DefaultCommandChannel}\") settings, applied to the draft on every run.");
+        }
+
+        // Loads tool settings from categorized settings in MisoLargeLoadStream.exe.config, using defaults for missing settings
+        private static (string controlArea, int framesPerSecond, string commandChannel) LoadSettings()
+        {
+            ConfigurationFile configFile = ConfigurationFile.Current;
+            CategorizedSettingsElementCollection settings = configFile.Settings[SettingsCategory];
+            string configFileName = configFile.Configuration.FilePath;
+
+            settings.Add(ControlAreaSetting, MisoNaming.DefaultControlArea, "Default MISO PMU station name characters 1-4 for new devices, i.e., MISO EMS model control area: exactly 4 characters using A-Z, 0-9 and underscores, e.g., MISO or EES_ (BPM-033 8.9.1). Can be changed per device in the MISO workbook.", false, SettingScope.Application);
+            settings.Add(FramesPerSecondSetting, DraftStreamBuilder.DefaultFramesPerSecond, "Draft output stream frame rate, applied on every run. MISO BPM-033 requires 60 frames per second.", false, SettingScope.Application);
+            settings.Add(CommandChannelSetting, DraftStreamBuilder.DefaultCommandChannel, "Draft output stream TCP command channel, applied on every run, e.g., to change the TCP port MISO connects to; data is published over this channel. Must include port; interface=0.0.0.0 listens on all IPv4 interfaces. Leave empty to keep the command channel of an existing draft, or copy it from the live stream.", false, SettingScope.Application);
+
+            // Station name characters 1-4, MISO EMS model control area, e.g., MISO or EES_
+            string controlArea = settings[ControlAreaSetting].Value.Trim().ToUpperInvariant();
+            string controlAreaError = MisoNaming.CheckControlArea(controlArea);
+
+            if (controlAreaError is not null)
+                throw new ConfigurationErrorsException($"{controlAreaError} Correct the \"{ControlAreaSetting}\" setting in \"{configFileName}\".");
+
+            string setting = settings[FramesPerSecondSetting].Value.Trim();
+
+            if (!int.TryParse(setting, NumberStyles.Integer, CultureInfo.InvariantCulture, out int framesPerSecond) || framesPerSecond < 1 || framesPerSecond > 240)
+                throw new ConfigurationErrorsException($"\"{FramesPerSecondSetting}\" setting \"{setting}\" is not a whole number from 1 to 240. Correct it in \"{configFileName}\".");
+
+            // Empty command channel means existing draft, or live, command channel is kept
+            string commandChannel = settings[CommandChannelSetting].Value.Trim();
+
+            if (commandChannel.Length > 0)
+            {
+                Dictionary<string, string> channelSettings = commandChannel.ParseKeyValuePairs();
+
+                if (!channelSettings.TryGetValue("port", out string port) || !ushort.TryParse(port.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort portNumber) || portNumber < 1)
+                    throw new ConfigurationErrorsException($"\"{CommandChannelSetting}\" setting \"{commandChannel}\" must define a TCP port from 1 to 65535, e.g., \"{DraftStreamBuilder.DefaultCommandChannel}\". Correct it in \"{configFileName}\".");
+            }
+
+            return (controlArea, framesPerSecond, commandChannel);
         }
 
         private static void WriteLine(string message = "", ConsoleColor? color = null)

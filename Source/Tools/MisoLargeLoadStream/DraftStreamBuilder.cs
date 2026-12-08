@@ -40,10 +40,12 @@ namespace MisoLargeLoadStream
         /// <summary>Access ID that identifies a device record as a device group.</summary>
         public const int DeviceGroupAccessID = -99999;
 
-        /// <summary>Default TCP port for draft output stream.</summary>
-        public const int DefaultTcpPort = 4712;
+        /// <summary>Default frame rate for draft output stream - MISO BPM-033 required reporting rate.</summary>
+        public const int DefaultFramesPerSecond = 60;
 
-        private const int FramesPerSecond = 60;     // MISO required reporting rate
+        /// <summary>Default TCP command channel for draft output stream, i.e., TCP server on port 4712, all interfaces.</summary>
+        public const string DefaultCommandChannel = "port=4712; interface=0.0.0.0";
+
         private const int IeeeC37_118Type = 0;      // OutputStream.Type for IEEE C37.118
         private const double DefaultLagTime = 0.5D;
         private const double DefaultLeadTime = 5.0D;
@@ -70,10 +72,20 @@ namespace MisoLargeLoadStream
             m_log = log;
         }
 
-        private int VirtualProtocolID
-        {
-            get { return m_virtualProtocolID ??= m_connection.ExecuteScalar<int?>("SELECT ID FROM Protocol WHERE Acronym = {0}", "VirtualInput") ?? throw new InvalidOperationException("Failed to find \"VirtualInput\" protocol in configuration database - cannot manage device groups."); }
-        }
+        /// <summary>
+        /// Gets or sets frame rate applied to draft output stream on every run.
+        /// </summary>
+        public int FramesPerSecond { get; set; } = DefaultFramesPerSecond;
+
+        /// <summary>
+        /// Gets or sets TCP command channel applied to draft output stream on every run; when blank, an existing draft keeps its
+        /// command channel and a new draft copies it from live output stream, falling back on <see cref="DefaultCommandChannel"/>.
+        /// </summary>
+        public string CommandChannel { get; set; } = DefaultCommandChannel;
+
+        private int VirtualProtocolID => m_virtualProtocolID ??= 
+            m_connection.ExecuteScalar<int?>("SELECT ID FROM Protocol WHERE Acronym = {0}", "VirtualInput") ?? 
+            throw new InvalidOperationException("Failed to find \"VirtualInput\" protocol in configuration database - cannot manage device groups.");
 
         /// <summary>
         /// Gets the MISO device group, creating it if it does not exist.
@@ -243,7 +255,7 @@ namespace MisoLargeLoadStream
                     NodeID = m_nodeID,
                     Acronym = acronym,
                     Name = acronym,
-                    CommandChannel = $"port={DefaultTcpPort}; interface=0.0.0.0",
+                    CommandChannel = DefaultCommandChannel,
                     IDCode = 1,
                     AutoPublishConfigFrame = false,
                     AutoStartDataChannel = true,
@@ -280,18 +292,27 @@ namespace MisoLargeLoadStream
                     throw new InvalidOperationException($"Failed to lookup newly created output stream \"{acronym}\".");
 
                 m_log(template is null ?
-                    $"Created draft output stream \"{acronym}\" (disabled, TCP port {DefaultTcpPort})." :
-                    $"Created draft output stream \"{acronym}\" (disabled) with stream settings copied from live output stream \"{template.Acronym}\".");
+                    $"Created draft output stream \"{acronym}\" (disabled, {outputStream.FramesPerSecond} fps, TCP command channel: {outputStream.CommandChannel})." :
+                    $"Created draft output stream \"{acronym}\" (disabled, {outputStream.FramesPerSecond} fps, TCP command channel: {outputStream.CommandChannel}) with other stream settings copied from live output stream \"{template.Acronym}\".");
             }
             else
             {
                 if (outputStream.Enabled)
                     throw new InvalidOperationException($"Output stream \"{acronym}\" is enabled - the tool only updates a disabled draft output stream. Disable it, or rename it if it is now live, then run again.");
 
+                int originalFramesPerSecond = outputStream.FramesPerSecond;
+                string originalCommandChannel = outputStream.CommandChannel;
+
                 ApplyRequiredSettings(outputStream);
                 outputStreamTable.UpdateRecord(outputStream);
 
-                m_log($"Updating existing draft output stream \"{acronym}\" (stream level settings preserved).");
+                m_log($"Updating existing draft output stream \"{acronym}\" ({outputStream.FramesPerSecond} fps, TCP command channel: {outputStream.CommandChannel}; other stream level settings preserved).");
+
+                if (originalFramesPerSecond != outputStream.FramesPerSecond)
+                    m_log($"    Frame rate changed from {originalFramesPerSecond} to {outputStream.FramesPerSecond} fps per tool configuration.");
+
+                if (!string.Equals(originalCommandChannel, outputStream.CommandChannel, StringComparison.Ordinal))
+                    m_log($"    TCP command channel changed from \"{originalCommandChannel}\" to \"{outputStream.CommandChannel}\" per tool configuration.");
             }
 
             // Remove all existing draft stream content - it is fully rebuilt from MISO configuration
@@ -496,8 +517,8 @@ namespace MisoLargeLoadStream
             target.LoadOrder = source.LoadOrder;
         }
 
-        // Settings required for MISO, reapplied on every run
-        private static void ApplyRequiredSettings(OutputStream outputStream)
+        // Settings required for MISO, and tool configured frame rate and command channel, reapplied on every run
+        private void ApplyRequiredSettings(OutputStream outputStream)
         {
             outputStream.Type = IeeeC37_118Type;
             outputStream.FramesPerSecond = FramesPerSecond;
@@ -505,8 +526,10 @@ namespace MisoLargeLoadStream
             // TCP only - with no data channel, data is published over TCP command channel
             outputStream.DataChannel = null;
 
-            if (string.IsNullOrWhiteSpace(outputStream.CommandChannel))
-                outputStream.CommandChannel = $"port={DefaultTcpPort}; interface=0.0.0.0";
+            if (!string.IsNullOrWhiteSpace(CommandChannel))
+                outputStream.CommandChannel = CommandChannel.Trim();
+            else if (string.IsNullOrWhiteSpace(outputStream.CommandChannel))
+                outputStream.CommandChannel = DefaultCommandChannel;
 
             Dictionary<string, string> settings = (outputStream.ConnectionString ?? string.Empty).ParseKeyValuePairs();
 
