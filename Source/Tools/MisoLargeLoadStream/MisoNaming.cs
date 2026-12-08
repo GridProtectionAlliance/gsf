@@ -23,6 +23,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -31,32 +32,78 @@ using MisoLargeLoadStream.Model;
 namespace MisoLargeLoadStream
 {
     /// <summary>
-    /// MISO BPM-033 large load PMU naming rules, proxy name generation and validation.
+    /// MISO BPM-033 large load PMU naming rules, proxy value generation and validation.
     /// </summary>
     /// <remarks>
-    /// PMU station name (16 characters): control area (4) + EMS station name (10) + device ID (2).
-    /// Channel name (16 characters): location (1) + nominal kV (3) + EMS device name (9) + device sequence (1) + measurement type (2).
+    /// PMU station name (16 characters), BPM-033 8.9.1: control area (4) + EMS station name (10) + device ID (2).
+    /// Channel name (16 characters), BPM-033 8.9.2: location (1) + nominal kV (3) + EMS device name (9) + device sequence (1) + measurement type (2).
+    /// Unused characters are populated with underscores.
     /// </remarks>
     public static class MisoNaming
     {
         /// <summary>Length of MISO PMU station and channel names.</summary>
         public const int NameLength = 16;
 
+        /// <summary>Length of station name control area part.</summary>
+        public const int ControlAreaLength = 4;
+
+        /// <summary>Length of station name EMS station part.</summary>
+        public const int EmsStationLength = 10;
+
+        /// <summary>Length of signal name EMS device part.</summary>
+        public const int EmsDeviceLength = 9;
+
         /// <summary>Padding character for unused positions.</summary>
         public const char PadChar = '_';
 
+        /// <summary>Default MISO control area when none is configured.</summary>
+        public const string DefaultControlArea = "MISO";
+
         /// <summary>Default measurement location identifier for proxy names, i.e., phasor on bus side including loads.</summary>
-        public const char DefaultLocation = 'B';
+        public const string DefaultLocation = "B";
+
+        /// <summary>Measurement location identifier for frequency and ROCOF, i.e., non-phasor analog.</summary>
+        public const string AnalogLocation = "A";
+
+        /// <summary>Valid measurement location identifiers for phasors.</summary>
+        public const string PhasorLocations = "BLTGRCS";
+
+        /// <summary>Required EMS device name for frequency and ROCOF.</summary>
+        public static readonly string FrequencyDeviceName = "FREQ".PadRight(EmsDeviceLength, PadChar);
+
+        /// <summary>Source key, in place of phasor label, for device frequency row.</summary>
+        public const string FrequencyKey = "[FREQ]";
+
+        /// <summary>Source key, in place of phasor label, for device ROCOF (dF/dt) row.</summary>
+        public const string RocofKey = "[DFDT]";
+
+        /// <summary>Measurement type identifier for frequency.</summary>
+        public const string FrequencyType = "FR";
+
+        /// <summary>Measurement type identifier for ROCOF.</summary>
+        public const string RocofType = "DF";
 
         /// <summary>
         /// Phasor measurement types required by MISO, in MISO defined output order.
         /// </summary>
         public static readonly string[] RequiredTypes = ["VA", "VB", "VC", "V1", "IA", "IB", "IC", "I1"];
 
-        private static readonly Regex s_stationNamePattern = new($"^[A-Z0-9{PadChar}]{{{NameLength}}}$", RegexOptions.Compiled);
+        // Name order used for sorting: frequency, ROCOF, then required phasor types, as in BPM-033 example
+        private static readonly string[] s_typeOrder = [FrequencyType, RocofType, .. RequiredTypes];
 
-        // Location (B, L, T, G, R, C, S for phasors) + kV (3 digits) + EMS device name (9) + sequence (digit) + type (V/I + 1, 0, A, B, C, N)
-        private static readonly Regex s_signalNamePattern = new($"^[BLTGRCS][0-9]{{3}}[A-Z0-9{PadChar}]{{9}}[0-9][VI][10ABCN]$", RegexOptions.Compiled);
+        private static readonly Regex s_partCharacters = new($"^[A-Z0-9{PadChar}]*$", RegexOptions.Compiled);
+
+        // Legacy full name patterns, used to split names from older CSV configuration files
+        private static readonly Regex s_legacyStationName = new($"^([A-Z0-9{PadChar}]{{4}})([A-Z0-9{PadChar}]{{10}})([0-9]{{2}})$", RegexOptions.Compiled);
+        private static readonly Regex s_legacySignalName = new($"^([A-Z])([0-9]{{3}})([A-Z0-9{PadChar}]{{9}})([0-9])([A-Z][A-Z0-9])$", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Determines if source key is the frequency or ROCOF key, rather than a phasor label.
+        /// </summary>
+        public static bool IsFrequencyKey(string sourceKey)
+        {
+            return string.Equals(sourceKey, FrequencyKey, StringComparison.OrdinalIgnoreCase) || string.Equals(sourceKey, RocofKey, StringComparison.OrdinalIgnoreCase);
+        }
 
         /// <summary>
         /// Gets MISO measurement type identifier for a source phasor, e.g., VA, IB, V1.
@@ -85,7 +132,15 @@ namespace MisoLargeLoadStream
         }
 
         /// <summary>
-        /// Determines if measurement type is required by MISO.
+        /// Gets MISO measurement type identifier for frequency or ROCOF source key.
+        /// </summary>
+        public static string GetFrequencyTypeCode(string sourceKey)
+        {
+            return string.Equals(sourceKey, RocofKey, StringComparison.OrdinalIgnoreCase) ? RocofType : FrequencyType;
+        }
+
+        /// <summary>
+        /// Determines if phasor measurement type is required by MISO.
         /// </summary>
         public static bool IsRequiredType(string typeCode)
         {
@@ -93,12 +148,12 @@ namespace MisoLargeLoadStream
         }
 
         /// <summary>
-        /// Gets the MISO defined sort order for a measurement type.
+        /// Gets the MISO defined sort order for a measurement type: frequency, ROCOF, then phasors.
         /// </summary>
         public static int GetTypeSortOrder(string typeCode)
         {
-            int index = Array.FindIndex(RequiredTypes, type => type.Equals(typeCode, StringComparison.OrdinalIgnoreCase));
-            return index < 0 ? RequiredTypes.Length : index;
+            int index = Array.FindIndex(s_typeOrder, type => type.Equals(typeCode, StringComparison.OrdinalIgnoreCase));
+            return index < 0 ? s_typeOrder.Length : index;
         }
 
         /// <summary>
@@ -120,55 +175,155 @@ namespace MisoLargeLoadStream
         }
 
         /// <summary>
-        /// Formats nominal voltage in kV as a three-character, right-justified number, e.g., 069, 345.
+        /// Validates a fixed length text name part, e.g., EMS station or device name.
         /// </summary>
-        public static string FormatNominalVoltage(int baseKV)
+        /// <param name="value">Part value, already trimmed and upper-cased.</param>
+        /// <param name="length">Required length.</param>
+        /// <param name="column">Column name for messages.</param>
+        /// <returns>Error message, or <c>null</c> if part is valid.</returns>
+        public static string CheckTextPart(string value, int length, string column)
         {
-            return Math.Max(0, Math.Min(999, baseKV)).ToString("000");
-        }
+            if (string.IsNullOrEmpty(value))
+                return $"{column} is blank - enter exactly {length} characters using A-Z, 0-9 and {PadChar} (pad unused characters with {PadChar}).";
 
-        /// <summary>
-        /// Generates a proxy PMU station name from source device acronym: 14 characters of acronym + 2-digit device ID.
-        /// </summary>
-        /// <param name="deviceAcronym">Source device acronym.</param>
-        /// <param name="usedStationNames">Station names already in use, proxy will not duplicate these.</param>
-        public static string ProxyStationName(string deviceAcronym, ISet<string> usedStationNames)
-        {
-            string prefix = ToSegment(deviceAcronym, NameLength - 2);
+            if (value.IndexOf(' ') >= 0)
+                return $"{column} \"{value}\" contains spaces - use underscores ({PadChar}) instead, e.g., \"{value.Replace(' ', PadChar)}\".";
 
-            for (int deviceID = 1; deviceID < 100; deviceID++)
+            if (!s_partCharacters.IsMatch(value))
             {
-                string stationName = $"{prefix}{deviceID:00}";
-
-                if (!usedStationNames.Contains(stationName))
-                    return stationName;
+                string invalid = new string(value.Where(c => c is not (>= 'A' and <= 'Z' or >= '0' and <= '9' or PadChar)).Distinct().ToArray());
+                return $"{column} \"{value}\" contains invalid character(s) \"{invalid}\" - use only A-Z, 0-9 and {PadChar}.";
             }
 
-            throw new InvalidOperationException($"Unable to generate unique proxy station name for device \"{deviceAcronym}\".");
+            if (value.Length < length)
+                return $"{column} \"{value}\" is {value.Length} characters - must be exactly {length}, pad unused characters with {PadChar}, e.g., \"{value.PadRight(length, PadChar)}\".";
+
+            if (value.Length > length)
+                return $"{column} \"{value}\" is {value.Length} characters - must be exactly {length}.";
+
+            return null;
         }
 
         /// <summary>
-        /// Generates a proxy channel name: location + nominal kV + device name (from source device acronym) + sequence + type.
+        /// Validates a numeric name part, e.g., device ID or nominal voltage.
         /// </summary>
-        public static string ProxySignalName(string deviceAcronym, int baseKV, int sequence, string typeCode)
+        /// <param name="value">Part value as entered.</param>
+        /// <param name="minimum">Minimum value.</param>
+        /// <param name="maximum">Maximum value.</param>
+        /// <param name="column">Column name for messages.</param>
+        /// <param name="number">Parsed value, if valid.</param>
+        /// <param name="roundingHint">Optional hint added when value is not a whole number.</param>
+        /// <returns>Error message, or <c>null</c> if part is valid.</returns>
+        public static string CheckNumberPart(string value, int minimum, int maximum, string column, out int number, string roundingHint = null)
         {
-            return $"{DefaultLocation}{FormatNominalVoltage(baseKV)}{ToSegment(deviceAcronym, 9)}{Math.Max(1, Math.Min(9, sequence))}{typeCode}";
+            number = 0;
+
+            if (string.IsNullOrWhiteSpace(value))
+                return $"{column} is blank - enter a whole number from {minimum} to {maximum}.";
+
+            if (!decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal parsed))
+                return $"{column} \"{value}\" is not a number - enter a whole number from {minimum} to {maximum}.";
+
+            if (parsed != decimal.Truncate(parsed))
+                return $"{column} \"{value}\" is not a whole number{(roundingHint is null ? "" : $" - {roundingHint}, e.g., {Math.Round(parsed, MidpointRounding.AwayFromZero):0}")}.";
+
+            if (parsed < minimum || parsed > maximum)
+                return $"{column} \"{value}\" is out of range - enter a whole number from {minimum} to {maximum}.";
+
+            number = (int)parsed;
+            return null;
         }
 
         /// <summary>
-        /// Determines if station name meets MISO naming format.
+        /// Validates configured MISO control area.
         /// </summary>
-        public static bool IsValidStationName(string stationName)
+        /// <returns>Error message, or <c>null</c> if control area is valid.</returns>
+        public static string CheckControlArea(string controlArea)
         {
-            return stationName is not null && s_stationNamePattern.IsMatch(stationName);
+            return CheckTextPart(controlArea, ControlAreaLength, "MisoControlArea configuration setting");
         }
 
         /// <summary>
-        /// Determines if channel name meets MISO naming format.
+        /// Builds a full name from parts as the workbook formula does, for cached formula values; validity is not checked.
         /// </summary>
-        public static bool IsValidSignalName(string signalName)
+        public static string FormatStationName(MisoConfigRow row)
         {
-            return signalName is not null && s_signalNamePattern.IsMatch(signalName);
+            if (string.IsNullOrEmpty(row.StnEmsStation))
+                return string.Empty;
+
+            return $"{row.StnControlArea}{row.StnEmsStation}{FormatNumber(row.StnDeviceID, "00")}";
+        }
+
+        /// <summary>
+        /// Builds a full signal name from parts as the workbook formula does, for cached formula values; validity is not checked.
+        /// </summary>
+        public static string FormatSignalName(MisoConfigRow row)
+        {
+            if (string.IsNullOrEmpty(row.SigLocation))
+                return string.Empty;
+
+            return $"{row.SigLocation}{FormatNumber(row.SigNominalKV, "000")}{row.SigEmsDevice}{row.SigSequence}{row.SigType}";
+        }
+
+        /// <summary>
+        /// Formats a numeric part value with leading zeros, e.g., 69 as 069, matching Excel TEXT function behavior.
+        /// </summary>
+        public static string FormatNumber(string value, string format)
+        {
+            return decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal number) ? number.ToString(format, CultureInfo.InvariantCulture) : value ?? string.Empty;
+        }
+
+        /// <summary>
+        /// Generates proxy EMS station name part from source device acronym.
+        /// </summary>
+        public static string ProxyEmsStation(string deviceAcronym)
+        {
+            return ToSegment(deviceAcronym, EmsStationLength);
+        }
+
+        /// <summary>
+        /// Generates proxy EMS device name part from source device acronym.
+        /// </summary>
+        public static string ProxyEmsDevice(string deviceAcronym)
+        {
+            return ToSegment(deviceAcronym, EmsDeviceLength);
+        }
+
+        /// <summary>
+        /// Splits a legacy 16-character station name into control area, EMS station and device ID parts.
+        /// </summary>
+        public static bool TrySplitStationName(string stationName, out string controlArea, out string emsStation, out string deviceID)
+        {
+            Match match = s_legacyStationName.Match((stationName ?? string.Empty).Trim().ToUpperInvariant());
+
+            controlArea = match.Success ? match.Groups[1].Value : null;
+            emsStation = match.Success ? match.Groups[2].Value : null;
+            deviceID = match.Success ? match.Groups[3].Value : null;
+
+            return match.Success;
+        }
+
+        /// <summary>
+        /// Splits a legacy 16-character signal name into location, nominal kV, EMS device and sequence parts.
+        /// </summary>
+        public static bool TrySplitSignalName(string signalName, out string location, out string nominalKV, out string emsDevice, out string sequence)
+        {
+            Match match = s_legacySignalName.Match((signalName ?? string.Empty).Trim().ToUpperInvariant());
+
+            location = match.Success ? match.Groups[1].Value : null;
+            nominalKV = match.Success ? match.Groups[2].Value : null;
+            emsDevice = match.Success ? match.Groups[3].Value : null;
+            sequence = match.Success ? match.Groups[4].Value : null;
+
+            return match.Success;
+        }
+
+        /// <summary>
+        /// Gets the distinct values of a field across a set of rows, case-insensitive.
+        /// </summary>
+        internal static string[] DistinctValues(IEnumerable<MisoConfigRow> rows, Func<MisoConfigRow, string> selector)
+        {
+            return [.. rows.Select(row => selector(row) ?? string.Empty).Distinct(StringComparer.OrdinalIgnoreCase)];
         }
     }
 }

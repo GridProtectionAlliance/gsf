@@ -1,5 +1,5 @@
 //******************************************************************************************************
-//  MisoConfigFile.cs - Gbtc
+//  LegacyCsvFile.cs - Gbtc
 //
 //  Copyright © 2026, Grid Protection Alliance.  All Rights Reserved.
 //
@@ -30,24 +30,28 @@ using System.Text;
 namespace MisoLargeLoadStream
 {
     /// <summary>
-    /// Reads and writes the MISO configuration CSV file.
+    /// Reads MISO configuration from the CSV file used by earlier versions of the tool, so it can be imported
+    /// into the MISO configuration workbook.
     /// </summary>
-    public static class MisoConfigFile
+    /// <remarks>
+    /// Earlier versions kept full 16-character station and signal names; these are split into their naming
+    /// parts when they match the MISO format, otherwise parts are left blank for proxy assignment.
+    /// </remarks>
+    public static class LegacyCsvFile
     {
-        private static readonly string[] s_columns =
-        {
-            nameof(MisoConfigRow.SourceDevice),
-            nameof(MisoConfigRow.SourcePhasor),
-            nameof(MisoConfigRow.Type),
-            nameof(MisoConfigRow.Include),
-            nameof(MisoConfigRow.MisoIDCode),
-            nameof(MisoConfigRow.MisoStationName),
-            nameof(MisoConfigRow.MisoSignalName),
-            nameof(MisoConfigRow.Status)
-        };
+        private const string SourceDevice = "SourceDevice";
+        private const string SourcePhasor = "SourcePhasor";
+        private const string Type = "Type";
+        private const string Include = "Include";
+        private const string MisoIDCode = "MisoIDCode";
+        private const string MisoStationName = "MisoStationName";
+        private const string MisoSignalName = "MisoSignalName";
+        private const string Status = "Status";
+
+        private static readonly string[] s_requiredColumns = [SourceDevice, SourcePhasor, Type, Include, MisoIDCode, MisoStationName, MisoSignalName];
 
         /// <summary>
-        /// Reads MISO configuration rows from CSV file.
+        /// Reads MISO configuration rows from legacy CSV file.
         /// </summary>
         /// <param name="fileName">CSV file name.</param>
         /// <returns>Rows read from file; empty list if file does not exist.</returns>
@@ -64,14 +68,12 @@ namespace MisoLargeLoadStream
 
             for (int i = 0; i < lines.Length; i++)
             {
-                int lineNumber = i + 1;
-
                 if (string.IsNullOrWhiteSpace(lines[i]))
                     continue;
 
                 List<string> fields = ParseLine(lines[i]);
 
-                // First non-empty line is header row - columns are mapped by name so user can reorder them
+                // First non-empty line is header row - columns are mapped by name
                 if (columnIndexes is null)
                 {
                     columnIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -85,10 +87,10 @@ namespace MisoLargeLoadStream
                     }
 
                     Dictionary<string, int> indexes = columnIndexes;
-                    string[] missingColumns = [.. s_columns.Where(column => column != nameof(MisoConfigRow.Status) && !indexes.ContainsKey(column))];
+                    string[] missingColumns = [.. s_requiredColumns.Where(column => !indexes.ContainsKey(column))];
 
                     if (missingColumns.Length > 0)
-                        throw new InvalidDataException($"MISO configuration file \"{fileName}\" header is missing required column(s): {string.Join(", ", missingColumns)}");
+                        throw new InvalidDataException($"Legacy MISO configuration file \"{fileName}\" header is missing required column(s): {string.Join(", ", missingColumns)}");
 
                     continue;
                 }
@@ -98,85 +100,44 @@ namespace MisoLargeLoadStream
                     return columnIndexes.TryGetValue(column, out int index) && index < fields.Count ? fields[index].Trim() : string.Empty;
                 }
 
-                string include = getField(nameof(MisoConfigRow.Include));
+                string include = getField(Include);
 
                 MisoConfigRow row = new()
                 {
-                    SourceDevice = getField(nameof(MisoConfigRow.SourceDevice)),
-                    SourcePhasor = getField(nameof(MisoConfigRow.SourcePhasor)),
-                    Type = getField(nameof(MisoConfigRow.Type)).ToUpperInvariant(),
+                    SourceDevice = getField(SourceDevice),
+                    SourcePhasor = getField(SourcePhasor),
+                    SigType = getField(Type).ToUpperInvariant(),
                     Include = ParseInclude(include),
                     IncludeDefined = include.Length > 0,
-                    MisoIDCode = getField(nameof(MisoConfigRow.MisoIDCode)),
-                    MisoStationName = getField(nameof(MisoConfigRow.MisoStationName)).ToUpperInvariant(),
-                    MisoSignalName = getField(nameof(MisoConfigRow.MisoSignalName)).ToUpperInvariant(),
-                    Status = getField(nameof(MisoConfigRow.Status)),
-                    LineNumber = lineNumber
+                    MisoIDCode = getField(MisoIDCode),
+                    Status = getField(Status),
+                    Notes = string.Empty,
+                    LineNumber = i + 1
                 };
 
                 // Skip rows without a key, e.g., blank rows from spreadsheet editing
                 if (row.SourceDevice.Length == 0 && row.SourcePhasor.Length == 0)
                     continue;
 
+                if (MisoNaming.TrySplitStationName(getField(MisoStationName), out string controlArea, out string emsStation, out string deviceID))
+                {
+                    row.StnControlArea = controlArea;
+                    row.StnEmsStation = emsStation;
+                    row.StnDeviceID = deviceID;
+                }
+
+                if (MisoNaming.TrySplitSignalName(getField(MisoSignalName), out string location, out string nominalKV, out string emsDevice, out string sequence))
+                {
+                    row.SigLocation = location;
+                    row.SigNominalKV = nominalKV;
+                    row.SigEmsDevice = emsDevice;
+                    row.SigSequence = sequence;
+                }
+
                 rows.Add(row);
             }
 
             return rows;
-        }
-
-        /// <summary>
-        /// Writes MISO configuration rows to CSV file.
-        /// </summary>
-        /// <param name="fileName">CSV file name.</param>
-        /// <param name="rows">Rows to write.</param>
-        /// <exception cref="IOException">File could not be written, e.g., it is open in another application.</exception>
-        public static void Write(string fileName, IEnumerable<MisoConfigRow> rows)
-        {
-            StringBuilder content = new();
-
-            content.AppendLine(string.Join(",", s_columns));
-
-            foreach (MisoConfigRow row in rows)
-            {
-                content.AppendLine(string.Join(",", new[]
-                {
-                    Quote(row.SourceDevice),
-                    Quote(row.SourcePhasor),
-                    Quote(row.Type),
-                    row.Include ? "Y" : "N",
-                    Quote(row.MisoIDCode),
-                    Quote(row.MisoStationName),
-                    Quote(row.MisoSignalName),
-                    Quote(row.Status)
-                }));
-            }
-
-            // Write to a temporary file first so a failure does not truncate user's existing file
-            string tempFileName = $"{fileName}.tmp";
-
-            try
-            {
-                File.WriteAllText(tempFileName, content.ToString(), new UTF8Encoding(false));
-
-                if (File.Exists(fileName))
-                    File.Replace(tempFileName, fileName, null);
-                else
-                    File.Move(tempFileName, fileName);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                try
-                {
-                    if (File.Exists(tempFileName))
-                        File.Delete(tempFileName);
-                }
-                catch
-                {
-                    // Cleanup failure is not critical
-                }
-
-                throw new IOException($"Failed to write MISO configuration file \"{fileName}\" - if file is open in another application, e.g., Excel, close it and run again: {ex.Message}", ex);
-            }
         }
 
         private static string[] ReadAllLines(string fileName)
@@ -196,12 +157,13 @@ namespace MisoLargeLoadStream
             }
             catch (IOException ex)
             {
-                throw new IOException($"Failed to read MISO configuration file \"{fileName}\": {ex.Message}", ex);
+                throw new IOException($"Failed to read legacy MISO configuration file \"{fileName}\": {ex.Message}", ex);
             }
         }
 
-        private static bool ParseInclude(string value)
+        internal static bool ParseInclude(string value)
         {
+            value = (value ?? string.Empty).Trim();
             return value.Length > 0 && (char.ToUpperInvariant(value[0]) == 'Y' || char.ToUpperInvariant(value[0]) == 'T' || value == "1");
         }
 
@@ -253,16 +215,6 @@ namespace MisoLargeLoadStream
             fields.Add(field.ToString());
 
             return fields;
-        }
-
-        private static string Quote(string value)
-        {
-            value ??= string.Empty;
-
-            if (value.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0 && value.Trim().Length == value.Length)
-                return value;
-
-            return $"\"{value.Replace("\"", "\"\"")}\"";
         }
     }
 }

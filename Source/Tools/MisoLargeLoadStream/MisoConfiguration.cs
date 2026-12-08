@@ -47,7 +47,7 @@ namespace MisoLargeLoadStream
     }
 
     /// <summary>
-    /// Merges MISO configuration file rows with the current device group selection and validates results.
+    /// Merges MISO configuration rows with the current device group selection and validates results.
     /// </summary>
     public sealed class MisoConfiguration
     {
@@ -58,10 +58,10 @@ namespace MisoLargeLoadStream
             Rows = rows;
         }
 
-        /// <summary>All configuration rows, in file order.</summary>
+        /// <summary>All configuration rows, in output order.</summary>
         public List<MisoConfigRow> Rows { get; }
 
-        /// <summary>Changes applied to configuration file rows during merge.</summary>
+        /// <summary>Changes applied to configuration rows during merge.</summary>
         public List<string> Changes { get; } = [];
 
         /// <summary>Validation errors - any error prevents output stream update.</summary>
@@ -73,17 +73,19 @@ namespace MisoLargeLoadStream
         /// <summary>Devices to include in output stream, available after successful validation.</summary>
         public List<MisoOutputDevice> OutputDevices { get; } = [];
 
-        /// <summary>Gets flag that determines if file rows were changed by merge.</summary>
+        /// <summary>Gets flag that determines if rows were changed by merge.</summary>
         public bool IsModified => Changes.Count > 0;
 
         /// <summary>
         /// Merges existing configuration rows with current device group selection, adding new rows with proxy values
-        /// for newly selected devices and phasors, and updating tool maintained fields of existing rows.
+        /// for newly selected devices and measurements, and updating tool maintained fields of existing rows.
         /// </summary>
-        /// <param name="existingRows">Rows read from existing configuration file.</param>
+        /// <param name="existingRows">Rows read from existing configuration.</param>
         /// <param name="groupDevices">Devices currently selected in MISO device group.</param>
         /// <param name="phasors">Phasors for selected devices, keyed by device ID.</param>
-        public static MisoConfiguration Merge(List<MisoConfigRow> existingRows, IReadOnlyCollection<Device> groupDevices, ILookup<int, Phasor> phasors)
+        /// <param name="signalTypes">Measurement signal type acronyms for selected devices, keyed by device ID.</param>
+        /// <param name="controlArea">Configured MISO control area, i.e., station name characters 1-4.</param>
+        public static MisoConfiguration Merge(List<MisoConfigRow> existingRows, IReadOnlyCollection<Device> groupDevices, ILookup<int, Phasor> phasors, ILookup<int, string> signalTypes, string controlArea)
         {
             MisoConfiguration configuration = new([]);
             List<MisoConfigRow> rows = configuration.Rows;
@@ -95,33 +97,44 @@ namespace MisoLargeLoadStream
             // Update tool maintained fields of existing rows
             foreach (MisoConfigRow row in existingRows)
             {
-                string key = $"{row.SourceDevice}\0{row.SourcePhasor}";
-
-                if (!rowKeys.Add(key))
+                if (!rowKeys.Add($"{row.SourceDevice}\0{row.SourcePhasor}"))
                 {
-                    changes.Add($"Removed duplicate row for {row.Description}");
+                    changes.Add($"Removed duplicate {row.Description}");
                     continue;
                 }
 
+                NormalizeParts(row, changes);
+
                 string originalStatus = row.Status;
-                string originalType = row.Type;
+                string originalType = row.SigType;
 
                 if (devices.TryGetValue(row.SourceDevice, out Device device))
                 {
-                    Phasor phasor = phasors[device.ID].FirstOrDefault(record => s_comparer.Equals(record.Label.Trim(), row.SourcePhasor));
-
-                    if (phasor is null)
+                    if (row.IsFrequencyRow)
                     {
-                        row.Status = RowStatus.SourceMissing;
+                        row.SourcePhasor = row.SourcePhasor.ToUpperInvariant();
+                        row.SigType = MisoNaming.GetFrequencyTypeCode(row.SourcePhasor);
+                        row.Status = HasFrequencyMeasurement(signalTypes, device, row.SourcePhasor) ? RowStatus.Active : RowStatus.SourceMissing;
+                        row.Device = device;
+                        row.SourceDevice = device.Acronym.Trim();
                     }
                     else
                     {
-                        row.Status = RowStatus.Active;
-                        row.Device = device;
-                        row.Phasor = phasor;
-                        row.SourceDevice = device.Acronym.Trim();
-                        row.SourcePhasor = phasor.Label.Trim();
-                        row.Type = MisoNaming.GetTypeCode(phasor);
+                        Phasor phasor = phasors[device.ID].FirstOrDefault(record => s_comparer.Equals(record.Label.Trim(), row.SourcePhasor));
+
+                        if (phasor is null)
+                        {
+                            row.Status = RowStatus.SourceMissing;
+                        }
+                        else
+                        {
+                            row.Status = RowStatus.Active;
+                            row.Device = device;
+                            row.Phasor = phasor;
+                            row.SourceDevice = device.Acronym.Trim();
+                            row.SourcePhasor = phasor.Label.Trim();
+                            row.SigType = MisoNaming.GetTypeCode(phasor);
+                        }
                     }
                 }
                 else
@@ -129,49 +142,65 @@ namespace MisoLargeLoadStream
                     row.Status = RowStatus.RemovedFromGroup;
                 }
 
-                if (!row.IncludeDefined)
+                if (row.IsFrequencyRow)
                 {
-                    row.Include = MisoNaming.IsRequiredType(row.Type);
+                    // IEEE C37.118 always carries frequency and ROCOF, so these rows are always included
+                    if (!row.Include || !row.IncludeDefined)
+                        changes.Add($"Set Include to Y for {row.Description} - frequency and ROCOF are always sent");
+
+                    row.Include = true;
+                    row.IncludeDefined = true;
+                }
+                else if (!row.IncludeDefined)
+                {
+                    row.Include = MisoNaming.IsRequiredType(row.SigType);
                     row.IncludeDefined = true;
                     changes.Add($"Defaulted Include to {(row.Include ? "Y" : "N")} for {row.Description}");
+                }
+
+                if (!s_comparer.Equals(row.StnControlArea, controlArea))
+                {
+                    changes.Add($"Set StnControlArea to \"{controlArea}\" for {row.Description}");
+                    row.StnControlArea = controlArea;
                 }
 
                 if (!s_comparer.Equals(originalStatus, row.Status))
                     changes.Add($"Status changed to \"{row.Status}\" for {row.Description}");
 
-                if (!s_comparer.Equals(originalType, row.Type))
-                    changes.Add($"Type changed to \"{row.Type}\" for {row.Description}");
+                if (!s_comparer.Equals(originalType, row.SigType))
+                    changes.Add($"SigType changed to \"{row.SigType}\" for {row.Description}");
 
                 rows.Add(row);
             }
 
-            // Add rows for newly selected devices and phasors
+            // Add rows for newly selected devices and measurements
             foreach (Device device in groupDevices)
             {
+                string acronym = device.Acronym.Trim();
+
+                foreach (string key in new[] { MisoNaming.FrequencyKey, MisoNaming.RocofKey })
+                {
+                    if (!rowKeys.Add($"{acronym}\0{key}"))
+                        continue;
+
+                    bool exists = HasFrequencyMeasurement(signalTypes, device, key);
+                    rows.Add(NewRow(device, key, MisoNaming.GetFrequencyTypeCode(key), true, exists ? RowStatus.Active : RowStatus.SourceMissing, controlArea));
+                    changes.Add($"Added row for {acronym} / {key}");
+                }
+
                 foreach (Phasor phasor in phasors[device.ID])
                 {
                     string label = phasor.Label.Trim();
 
-                    if (!rowKeys.Add($"{device.Acronym.Trim()}\0{label}"))
+                    if (!rowKeys.Add($"{acronym}\0{label}"))
                         continue;
 
                     string type = MisoNaming.GetTypeCode(phasor);
+                    MisoConfigRow row = NewRow(device, label, type, MisoNaming.IsRequiredType(type), RowStatus.Active, controlArea);
+                    row.Phasor = phasor;
 
-                    rows.Add(new MisoConfigRow
-                    {
-                        SourceDevice = device.Acronym.Trim(),
-                        SourcePhasor = label,
-                        Type = type,
-                        Include = MisoNaming.IsRequiredType(type),
-                        MisoIDCode = string.Empty,
-                        MisoStationName = string.Empty,
-                        MisoSignalName = string.Empty,
-                        Status = RowStatus.Active,
-                        Device = device,
-                        Phasor = phasor
-                    });
-
-                    changes.Add($"Added row for {device.Acronym.Trim()} / {label} ({type})");
+                    rows.Add(row);
+                    changes.Add($"Added row for {acronym} / {label} ({type})");
                 }
             }
 
@@ -181,28 +210,77 @@ namespace MisoLargeLoadStream
             return configuration;
         }
 
+        private static MisoConfigRow NewRow(Device device, string sourceKey, string type, bool include, string status, string controlArea) => new()
+        {
+            SourceDevice = device.Acronym.Trim(),
+            SourcePhasor = sourceKey,
+            Include = include,
+            MisoIDCode = string.Empty,
+            StnControlArea = controlArea,
+            StnEmsStation = string.Empty,
+            StnDeviceID = string.Empty,
+            SigLocation = string.Empty,
+            SigNominalKV = string.Empty,
+            SigEmsDevice = string.Empty,
+            SigSequence = string.Empty,
+            SigType = type,
+            Status = status,
+            Notes = string.Empty,
+            Device = device
+        };
+
+        private static bool HasFrequencyMeasurement(ILookup<int, string> signalTypes, Device device, string sourceKey)
+        {
+            string signalType = string.Equals(sourceKey, MisoNaming.RocofKey, StringComparison.OrdinalIgnoreCase) ? "DFDT" : "FREQ";
+            return signalTypes[device.ID].Contains(signalType, s_comparer);
+        }
+
+        // Trims all parts and upper-cases text parts - MISO names are upper-case, so case is corrected rather than rejected
+        private static void NormalizeParts(MisoConfigRow row, List<string> changes)
+        {
+            row.MisoIDCode = (row.MisoIDCode ?? string.Empty).Trim();
+            row.StnDeviceID = (row.StnDeviceID ?? string.Empty).Trim();
+            row.SigNominalKV = (row.SigNominalKV ?? string.Empty).Trim();
+            row.SigSequence = (row.SigSequence ?? string.Empty).Trim();
+            row.StnControlArea = (row.StnControlArea ?? string.Empty).Trim();
+            row.Notes ??= string.Empty;
+
+            List<string> upperCased = [];
+
+            row.StnEmsStation = ToUpper(row.StnEmsStation, nameof(MisoConfigRow.StnEmsStation), upperCased);
+            row.SigLocation = ToUpper(row.SigLocation, nameof(MisoConfigRow.SigLocation), upperCased);
+            row.SigEmsDevice = ToUpper(row.SigEmsDevice, nameof(MisoConfigRow.SigEmsDevice), upperCased);
+
+            if (upperCased.Count > 0)
+                changes.Add($"Converted {string.Join(", ", upperCased)} to upper case for {row.Description}");
+        }
+
+        // Only trims surrounding whitespace - embedded spaces are kept so validation can report them
+        private static string ToUpper(string value, string column, List<string> upperCased)
+        {
+            value = (value ?? string.Empty).Trim();
+            string upper = value.ToUpperInvariant();
+
+            if (!string.Equals(value, upper, StringComparison.Ordinal))
+                upperCased.Add(column);
+
+            return upper;
+        }
+
         // Assigns proxy values to any blank MISO fields of active rows
         private void AssignProxyValues(ILookup<int, Phasor> phasors)
         {
-            HashSet<string> usedStationNames = new(Rows.Select(row => row.MisoStationName).Where(name => !string.IsNullOrWhiteSpace(name)), s_comparer);
-            HashSet<string> usedIDCodes = new(Rows.Select(row => row.MisoIDCode).Where(code => !string.IsNullOrWhiteSpace(code)), s_comparer);
+            HashSet<string> usedStations = new(Rows.Where(row => !string.IsNullOrEmpty(row.StnEmsStation) && !string.IsNullOrEmpty(row.StnDeviceID)).Select(StationKey), s_comparer);
+            HashSet<string> usedIDCodes = new(Rows.Select(row => row.MisoIDCode).Where(code => !string.IsNullOrEmpty(code)), s_comparer);
 
             foreach (IGrouping<string, MisoConfigRow> deviceRows in Rows.Where(row => row.IsActive).GroupBy(row => row.SourceDevice, s_comparer).ToArray())
             {
                 Device device = deviceRows.First().Device;
 
-                // All rows for a source device, regardless of status, share station name and ID code
+                // All rows for a source device, regardless of status, share ID code and station name parts
                 MisoConfigRow[] allDeviceRows = [.. Rows.Where(row => s_comparer.Equals(row.SourceDevice, deviceRows.Key))];
 
-                string stationName = allDeviceRows.Select(row => row.MisoStationName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
-
-                if (stationName is null)
-                {
-                    stationName = MisoNaming.ProxyStationName(device.Acronym, usedStationNames);
-                    usedStationNames.Add(stationName);
-                }
-
-                string idCode = allDeviceRows.Select(row => row.MisoIDCode).FirstOrDefault(code => !string.IsNullOrWhiteSpace(code));
+                string idCode = allDeviceRows.Select(row => row.MisoIDCode).FirstOrDefault(code => !string.IsNullOrEmpty(code));
 
                 if (idCode is null)
                 {
@@ -216,50 +294,78 @@ namespace MisoLargeLoadStream
                     usedIDCodes.Add(idCode);
                 }
 
-                // Nominal voltage for proxy names is phasor base kV, or largest voltage base kV defined for device
-                int deviceBaseKV = phasors[device.ID].Select(phasor => phasor.BaseKV).DefaultIfEmpty(0).Max();
-                HashSet<string> usedSignalNames = new(deviceRows.Select(row => row.MisoSignalName).Where(name => !string.IsNullOrWhiteSpace(name)), s_comparer);
+                string emsStation = allDeviceRows.Select(row => row.StnEmsStation).FirstOrDefault(name => !string.IsNullOrEmpty(name)) ?? MisoNaming.ProxyEmsStation(device.Acronym);
+                string deviceID = allDeviceRows.Select(row => row.StnDeviceID).FirstOrDefault(id => !string.IsNullOrEmpty(id));
 
-                foreach (MisoConfigRow row in deviceRows.OrderBy(row => MisoNaming.GetTypeSortOrder(row.Type)).ThenBy(row => row.Phasor.SourceIndex))
+                if (deviceID is null)
                 {
-                    if (string.IsNullOrWhiteSpace(row.MisoStationName))
+                    // Device ID distinguishes PMUs at the same station
+                    for (int id = 1; id < 100; id++)
                     {
-                        row.MisoStationName = stationName;
-                        LogProxy(row, "station name");
+                        deviceID = id.ToString("00");
+
+                        if (usedStations.Add($"{emsStation}|{deviceID}"))
+                            break;
+                    }
+                }
+
+                // Nominal voltage for proxy names is phasor base kV, or largest base kV defined for device
+                int deviceBaseKV = phasors[device.ID].Select(phasor => phasor.BaseKV).DefaultIfEmpty(0).Max();
+                HashSet<string> usedSignalNames = new(deviceRows.Where(row => IsSignalComplete(row)).Select(MisoNaming.FormatSignalName), s_comparer);
+
+                foreach (MisoConfigRow row in deviceRows.OrderBy(row => MisoNaming.GetTypeSortOrder(row.SigType)).ThenBy(row => row.Phasor?.SourceIndex ?? 0))
+                {
+                    List<string> proxies = [];
+
+                    row.MisoIDCode = AssignIfBlank(row.MisoIDCode, idCode, nameof(MisoConfigRow.MisoIDCode), proxies);
+                    row.StnEmsStation = AssignIfBlank(row.StnEmsStation, emsStation, nameof(MisoConfigRow.StnEmsStation), proxies);
+                    row.StnDeviceID = AssignIfBlank(row.StnDeviceID, deviceID, nameof(MisoConfigRow.StnDeviceID), proxies);
+
+                    int baseKV = row.Phasor?.BaseKV > 0 ? row.Phasor.BaseKV : deviceBaseKV;
+
+                    row.SigLocation = AssignIfBlank(row.SigLocation, row.IsFrequencyRow ? MisoNaming.AnalogLocation : MisoNaming.DefaultLocation, nameof(MisoConfigRow.SigLocation), proxies);
+                    row.SigEmsDevice = AssignIfBlank(row.SigEmsDevice, row.IsFrequencyRow ? MisoNaming.FrequencyDeviceName : MisoNaming.ProxyEmsDevice(device.Acronym), nameof(MisoConfigRow.SigEmsDevice), proxies);
+
+                    // Nominal voltage is left blank when unknown so validation asks for it, rather than proxying an invalid 000
+                    if (baseKV > 0)
+                        row.SigNominalKV = AssignIfBlank(row.SigNominalKV, baseKV.ToString(), nameof(MisoConfigRow.SigNominalKV), proxies);
+
+                    if (string.IsNullOrEmpty(row.SigSequence))
+                    {
+                        // Device sequence number distinguishes multiple measurements of same type on a device
+                        for (int sequence = 1; sequence <= 9; sequence++)
+                        {
+                            row.SigSequence = sequence.ToString();
+
+                            if (!usedSignalNames.Contains(MisoNaming.FormatSignalName(row)))
+                                break;
+                        }
+
+                        proxies.Add(nameof(MisoConfigRow.SigSequence));
                     }
 
-                    if (string.IsNullOrWhiteSpace(row.MisoIDCode))
-                    {
-                        row.MisoIDCode = idCode;
-                        LogProxy(row, "ID code");
-                    }
+                    if (IsSignalComplete(row))
+                        usedSignalNames.Add(MisoNaming.FormatSignalName(row));
 
-                    if (!string.IsNullOrWhiteSpace(row.MisoSignalName))
-                        continue;
-
-                    int baseKV = row.Phasor.BaseKV > 0 ? row.Phasor.BaseKV : deviceBaseKV;
-                    string signalName;
-                    int sequence = 1;
-
-                    // Device sequence number distinguishes multiple phasors of same type on a device
-                    do
-                    {
-                        signalName = MisoNaming.ProxySignalName(device.Acronym, baseKV, sequence++, row.Type);
-                    }
-                    while (usedSignalNames.Contains(signalName) && sequence <= 9);
-
-                    usedSignalNames.Add(signalName);
-                    row.MisoSignalName = signalName;
-                    LogProxy(row, "signal name");
+                    // Proxy values for brand-new rows are already covered by "Added row" change message
+                    if (proxies.Count > 0 && row.LineNumber > 0)
+                        Changes.Add($"Assigned proxy {string.Join(", ", proxies)} for {row.Description}");
                 }
             }
         }
 
-        private void LogProxy(MisoConfigRow row, string field)
+        private static string StationKey(MisoConfigRow row) => $"{row.StnEmsStation}|{MisoNaming.FormatNumber(row.StnDeviceID, "00")}";
+
+        private static bool IsSignalComplete(MisoConfigRow row) =>
+            !string.IsNullOrEmpty(row.SigLocation) && !string.IsNullOrEmpty(row.SigNominalKV) && !string.IsNullOrEmpty(row.SigEmsDevice) && !string.IsNullOrEmpty(row.SigSequence);
+
+        private static string AssignIfBlank(string value, string proxy, string column, List<string> proxies)
         {
-            // Proxy values for brand-new rows are already covered by "Added row" change message
-            if (row.LineNumber > 0)
-                Changes.Add($"Assigned proxy {field} for {row.Description}");
+            if (!string.IsNullOrEmpty(value))
+                return value;
+
+            proxies.Add(column);
+            return proxy;
         }
 
         // Active rows first, grouped by device in MISO output order, then rows needing attention
@@ -279,7 +385,7 @@ namespace MisoLargeLoadStream
             [
                 .. Rows.OrderBy(statusOrder)
                     .ThenBy(row => row.SourceDevice, s_comparer)
-                    .ThenBy(row => MisoNaming.GetTypeSortOrder(row.Type))
+                    .ThenBy(row => MisoNaming.GetTypeSortOrder(row.SigType))
                     .ThenBy(row => row.Phasor?.SourceIndex ?? int.MaxValue)
                     .ThenBy(row => row.SourcePhasor, s_comparer)
             ];
@@ -289,7 +395,7 @@ namespace MisoLargeLoadStream
         }
 
         /// <summary>
-        /// Validates configuration against MISO requirements, populating <see cref="Errors"/>, <see cref="Warnings"/>
+        /// Validates configuration against MISO BPM-033 requirements, populating <see cref="Errors"/>, <see cref="Warnings"/>
         /// and, when there are no errors, <see cref="OutputDevices"/>.
         /// </summary>
         public void Validate()
@@ -299,94 +405,104 @@ namespace MisoLargeLoadStream
             OutputDevices.Clear();
 
             Dictionary<string, string> stationNames = new(s_comparer);  // Station name -> source device
-            Dictionary<ushort, string> idCodes = new();                 // ID code -> source device
+            Dictionary<int, string> idCodes = new();                    // ID code -> source device
 
             foreach (IGrouping<string, MisoConfigRow> deviceRows in Rows.Where(row => row.IsActive).GroupBy(row => row.SourceDevice, s_comparer))
             {
                 string sourceDevice = deviceRows.Key;
-                Device device = deviceRows.First().Device;
-                MisoConfigRow[] includedRows = [.. deviceRows.Where(row => row.Include)];
+                MisoConfigRow[] rows = [.. deviceRows];
+                MisoConfigRow[] includedPhasors = [.. rows.Where(row => row.Include && !row.IsFrequencyRow)];
 
-                if (includedRows.Length == 0)
+                if (includedPhasors.Length == 0)
                 {
                     Warnings.Add($"Device \"{sourceDevice}\" has no included phasors - device will not be added to output stream.");
                     continue;
                 }
 
                 int errorCount = Errors.Count;
+                string devicePrefix = $"Device \"{sourceDevice}\" ({rows[0].Description})";
 
-                // Station name and ID code must be consistent across all rows of a device
-                string[] deviceStationNames = [.. deviceRows.Select(row => row.MisoStationName).Distinct(s_comparer)];
-                string[] deviceIDCodes = [.. deviceRows.Select(row => row.MisoIDCode).Distinct(s_comparer)];
+                // ID code and station name parts must be consistent across all rows of a device
+                foreach ((string column, Func<MisoConfigRow, string> selector) in new (string, Func<MisoConfigRow, string>)[]
+                {
+                    (nameof(MisoConfigRow.MisoIDCode), row => row.MisoIDCode),
+                    (nameof(MisoConfigRow.StnEmsStation), row => row.StnEmsStation),
+                    (nameof(MisoConfigRow.StnDeviceID), row => MisoNaming.FormatNumber(row.StnDeviceID, "00"))
+                })
+                {
+                    string[] values = MisoNaming.DistinctValues(rows, selector);
 
-                if (deviceStationNames.Length > 1)
-                    Errors.Add($"Device \"{sourceDevice}\" rows define different MISO station names ({string.Join(", ", deviceStationNames)}) - all rows for a device must use the same station name.");
+                    if (values.Length > 1)
+                        Errors.Add($"Device \"{sourceDevice}\": rows define different {column} values ({string.Join(", ", values.Select(value => $"\"{value}\""))}) - all rows for a device must use the same value.");
+                }
 
-                if (deviceIDCodes.Length > 1)
-                    Errors.Add($"Device \"{sourceDevice}\" rows define different MISO ID codes ({string.Join(", ", deviceIDCodes)}) - all rows for a device must use the same ID code.");
+                // Station name: control area (from configuration, validated at start-up) + EMS station + device ID
+                MisoConfigRow first = rows[0];
+                string stationError = MisoNaming.CheckTextPart(first.StnEmsStation, MisoNaming.EmsStationLength, nameof(MisoConfigRow.StnEmsStation));
+                string deviceIDError = MisoNaming.CheckNumberPart(first.StnDeviceID, 1, 99, nameof(MisoConfigRow.StnDeviceID), out int deviceID);
+                string stationName = null;
 
-                string stationName = deviceStationNames[0];
+                if (stationError is not null)
+                    Errors.Add($"{devicePrefix}: {stationError}");
 
-                if (!MisoNaming.IsValidStationName(stationName))
-                    Errors.Add($"Device \"{sourceDevice}\" MISO station name \"{stationName}\" is invalid - must be exactly {MisoNaming.NameLength} characters using only A-Z, 0-9 and underscores.");
-                else if (!char.IsDigit(stationName[14]) || !char.IsDigit(stationName[15]))
-                    Warnings.Add($"Device \"{sourceDevice}\" MISO station name \"{stationName}\" does not end with a two-digit device ID, e.g., 01.");
+                if (deviceIDError is not null)
+                    Errors.Add($"{devicePrefix}: {deviceIDError}");
 
-                if (stationNames.TryGetValue(stationName, out string otherDevice))
-                    Errors.Add($"Device \"{sourceDevice}\" MISO station name \"{stationName}\" is already used by device \"{otherDevice}\" - station names must be unique.");
-                else
-                    stationNames[stationName] = sourceDevice;
+                if (stationError is null && deviceIDError is null)
+                {
+                    stationName = $"{first.StnControlArea}{first.StnEmsStation}{deviceID:00}";
 
-                if (!ushort.TryParse(deviceIDCodes[0], out ushort idCode) || idCode == 0)
-                    Errors.Add($"Device \"{sourceDevice}\" MISO ID code \"{deviceIDCodes[0]}\" is invalid - must be a number from 1 to {ushort.MaxValue}.");
-                else if (idCodes.TryGetValue(idCode, out otherDevice))
-                    Errors.Add($"Device \"{sourceDevice}\" MISO ID code {idCode} is already used by device \"{otherDevice}\" - ID codes must be unique.");
+                    if (stationNames.TryGetValue(stationName, out string otherDevice))
+                        Errors.Add($"{devicePrefix}: MISO station name \"{stationName}\" is already used by device \"{otherDevice}\" - use a different StnDeviceID or StnEmsStation.");
+                    else
+                        stationNames[stationName] = sourceDevice;
+                }
+
+                string idCodeError = MisoNaming.CheckNumberPart(first.MisoIDCode, 1, ushort.MaxValue, nameof(MisoConfigRow.MisoIDCode), out int idCode);
+
+                if (idCodeError is not null)
+                    Errors.Add($"{devicePrefix}: {idCodeError}");
+                else if (idCodes.TryGetValue(idCode, out string otherDevice))
+                    Errors.Add($"{devicePrefix}: MisoIDCode {idCode} is already used by device \"{otherDevice}\" - ID codes must be unique.");
                 else
                     idCodes[idCode] = sourceDevice;
 
-                // Validate included phasor channel names
+                // Validate signal name parts of included rows, including frequency and ROCOF
                 HashSet<string> signalNames = new(s_comparer);
 
-                foreach (MisoConfigRow row in includedRows)
+                foreach (MisoConfigRow row in rows.Where(row => row.Include))
                 {
-                    if (!MisoNaming.IsValidSignalName(row.MisoSignalName))
-                    {
-                        Errors.Add($"Row {row.Description}: MISO signal name \"{row.MisoSignalName}\" is invalid - expected {MisoNaming.NameLength} characters: location (B, L, T, G, R, C or S), 3-digit kV, 9-character device name, 1-digit sequence and 2-character type, e.g., B345LOAD_L1__1VA.");
-                        continue;
-                    }
+                    string signalName = ValidateSignalName(row);
 
-                    string signalType = row.MisoSignalName.Substring(14, 2);
+                    if (signalName is not null && !signalNames.Add(signalName))
+                        Errors.Add($"{RowPrefix(row)}: MISO signal name \"{signalName}\" is duplicated for device \"{sourceDevice}\" - use a different SigSequence or SigEmsDevice.");
 
-                    if (!s_comparer.Equals(signalType, row.Type))
-                        Errors.Add($"Row {row.Description}: MISO signal name \"{row.MisoSignalName}\" type \"{signalType}\" does not match source phasor type \"{row.Type}\".");
-
-                    if (!signalNames.Add(row.MisoSignalName))
-                        Errors.Add($"Row {row.Description}: MISO signal name \"{row.MisoSignalName}\" is duplicated for device \"{sourceDevice}\".");
-
-                    if (!MisoNaming.IsRequiredType(row.Type))
-                        Warnings.Add($"Row {row.Description}: phasor type \"{row.Type}\" is not requested by MISO but is marked for inclusion.");
+                    row.SignalName = signalName;
                 }
 
                 // Check for MISO required phasor types
                 foreach (string requiredType in MisoNaming.RequiredTypes)
                 {
-                    int count = includedRows.Count(row => s_comparer.Equals(row.Type, requiredType));
+                    int count = includedPhasors.Count(row => s_comparer.Equals(row.SigType, requiredType));
 
                     if (count == 0)
                         Warnings.Add($"Device \"{sourceDevice}\" does not include MISO required phasor type \"{requiredType}\".");
                     else if (count > 1)
-                        Warnings.Add($"Device \"{sourceDevice}\" includes {count} phasors of type \"{requiredType}\" - verify device sequence numbers in MISO signal names.");
+                        Warnings.Add($"Device \"{sourceDevice}\" includes {count} phasors of type \"{requiredType}\" - verify device sequence numbers in signal names.");
                 }
 
                 if (Errors.Count > errorCount)
                     continue;
 
+                foreach (MisoConfigRow row in rows)
+                    row.StationName = stationName;
+
                 OutputDevices.Add(new MisoOutputDevice
                 {
-                    Device = device,
-                    IDCode = idCode,
+                    Device = first.Device,
+                    IDCode = (ushort)idCode,
                     StationName = stationName,
-                    Phasors = [.. includedRows.OrderBy(row => MisoNaming.GetTypeSortOrder(row.Type)).ThenBy(row => row.MisoSignalName.Substring(13, 1)).ThenBy(row => row.Phasor.SourceIndex)]
+                    Phasors = [.. includedPhasors.OrderBy(row => MisoNaming.GetTypeSortOrder(row.SigType)).ThenBy(row => row.SigSequence).ThenBy(row => row.Phasor.SourceIndex)]
                 });
             }
 
@@ -394,11 +510,57 @@ namespace MisoLargeLoadStream
             int removed = Rows.Where(row => row.Status == RowStatus.RemovedFromGroup).Select(row => row.SourceDevice).Distinct(s_comparer).Count();
 
             if (sourceMissing > 0)
-                Warnings.Add($"{sourceMissing:N0} row(s) reference source phasors that no longer exist (Status = \"{RowStatus.SourceMissing}\") - these are excluded from output stream.");
+                Warnings.Add($"{sourceMissing:N0} row(s) reference source measurements that do not exist (Status = \"{RowStatus.SourceMissing}\") - these are excluded from output stream.");
 
             if (removed > 0)
-                Warnings.Add($"{removed:N0} device(s) in configuration file are no longer in MISO device group (Status = \"{RowStatus.RemovedFromGroup}\") - these are excluded from output stream.");
+                Warnings.Add($"{removed:N0} device(s) in configuration are no longer in MISO device group (Status = \"{RowStatus.RemovedFromGroup}\") - these are excluded from output stream.");
         }
+
+        // Validates signal name parts of an included row, returning full signal name when all parts are valid
+        private string ValidateSignalName(MisoConfigRow row)
+        {
+            List<string> errors = [];
+            string location = row.SigLocation ?? string.Empty;
+
+            if (row.IsFrequencyRow)
+            {
+                if (location != MisoNaming.AnalogLocation)
+                    errors.Add($"SigLocation \"{location}\" is invalid for frequency and ROCOF - must be {MisoNaming.AnalogLocation} (non-phasor analog).");
+            }
+            else if (location.Length != 1 || MisoNaming.PhasorLocations.IndexOf(location[0]) < 0)
+            {
+                errors.Add(location.Length == 0 ?
+                    $"SigLocation is blank - enter one of {string.Join(", ", MisoNaming.PhasorLocations.ToCharArray())} (B = bus side including loads)." :
+                    $"SigLocation \"{location}\" is invalid for a phasor - use one of {string.Join(", ", MisoNaming.PhasorLocations.ToCharArray())}.");
+            }
+
+            string error = MisoNaming.CheckNumberPart(row.SigNominalKV, 1, 999, nameof(MisoConfigRow.SigNominalKV), out int nominalKV, "round to the nearest whole kV");
+
+            if (error is not null)
+                errors.Add(error);
+
+            error = MisoNaming.CheckTextPart(row.SigEmsDevice, MisoNaming.EmsDeviceLength, nameof(MisoConfigRow.SigEmsDevice));
+
+            if (error is not null)
+                errors.Add(error);
+            else if (row.IsFrequencyRow && row.SigEmsDevice != MisoNaming.FrequencyDeviceName)
+                errors.Add($"SigEmsDevice \"{row.SigEmsDevice}\" is invalid for frequency and ROCOF - must be \"{MisoNaming.FrequencyDeviceName}\".");
+
+            error = MisoNaming.CheckNumberPart(row.SigSequence, 1, 9, nameof(MisoConfigRow.SigSequence), out int sequence);
+
+            if (error is not null)
+                errors.Add(error);
+
+            if (!row.IsFrequencyRow && !MisoNaming.IsRequiredType(row.SigType))
+                errors.Add($"SigType \"{row.SigType}\" is not a MISO requested phasor type ({string.Join(", ", MisoNaming.RequiredTypes)}) - set Include to N.");
+
+            foreach (string message in errors)
+                Errors.Add($"{RowPrefix(row)}: {message}");
+
+            return errors.Count == 0 ? $"{location}{nominalKV:000}{row.SigEmsDevice}{sequence}{row.SigType}" : null;
+        }
+
+        private static string RowPrefix(MisoConfigRow row) => row.LineNumber > 0 ? $"Row {row.LineNumber} ({row.SourceDevice} / {row.SourcePhasor})" : $"{row.SourceDevice} / {row.SourcePhasor}";
 
         /// <summary>
         /// Gets counts of active values that still appear to be tool generated proxies.
@@ -411,17 +573,14 @@ namespace MisoLargeLoadStream
             {
                 MisoConfigRow row = deviceRows.First();
 
-                if ((row.MisoStationName ?? string.Empty).StartsWith(MisoNaming.ToSegment(row.Device.Acronym, MisoNaming.NameLength - 2), StringComparison.OrdinalIgnoreCase))
+                if (s_comparer.Equals(row.StnEmsStation, MisoNaming.ProxyEmsStation(row.Device.Acronym)))
                     stationNames++;
 
                 if (row.MisoIDCode == row.Device.ID.ToString())
                     idCodes++;
             }
 
-            int signalNames = Rows.Count(row => row.IsActive && row.Include &&
-                (row.MisoSignalName ?? string.Empty).Length == MisoNaming.NameLength &&
-                row.MisoSignalName[0] == MisoNaming.DefaultLocation &&
-                row.MisoSignalName.Substring(4, 9).Equals(MisoNaming.ToSegment(row.Device.Acronym, 9), StringComparison.OrdinalIgnoreCase));
+            int signalNames = Rows.Count(row => row.IsActive && row.Include && !row.IsFrequencyRow && s_comparer.Equals(row.SigEmsDevice, MisoNaming.ProxyEmsDevice(row.Device.Acronym)));
 
             return (stationNames, idCodes, signalNames);
         }

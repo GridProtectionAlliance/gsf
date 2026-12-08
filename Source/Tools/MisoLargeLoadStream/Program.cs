@@ -23,6 +23,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Configuration;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -38,7 +39,7 @@ namespace MisoLargeLoadStream
 {
     /// <summary>
     /// Creates / updates a disabled draft IEEE C37.118 output stream that meets MISO BPM-033 large load PMU
-    /// requirements, based on devices selected in an openHistorian device group and a local MISO CSV configuration.
+    /// requirements, based on devices selected in an openHistorian device group and a local MISO configuration workbook.
     /// </summary>
     internal static class Program
     {
@@ -50,7 +51,9 @@ namespace MisoLargeLoadStream
         private const string HostConsoleExecutableName = "openHistorianConsole.exe";
         private const string DefaultGroupName = "MISO_LARGE_LOADS";
         private const string DefaultGroupDescription = "MISO Large Loads";
-        private const string DefaultCsvFileName = "MisoLargeLoads.csv";
+        private const string DefaultConfigFileName = "MisoLargeLoads.xlsx";
+        private const string DefaultLegacyCsvFileName = "MisoLargeLoads.csv";
+        private const string ControlAreaSetting = "MisoControlArea";
         private const string DefaultUserID = "AUTOGEN";
 
         private static int Main()
@@ -93,7 +96,8 @@ namespace MisoLargeLoadStream
 
             string outputName = (args.TryGetValue("output", out string setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultOutputName).Trim().ToUpperInvariant();
             string groupName = (args.TryGetValue("group", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultGroupName).Trim().ToUpperInvariant();
-            string csvFileName = FilePath.GetAbsolutePath(args.TryGetValue("csv", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultCsvFileName);
+            string configFileName = FilePath.GetAbsolutePath(args.TryGetValue("config", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultConfigFileName);
+            string legacyCsvFileName = FilePath.GetAbsolutePath(args.TryGetValue("csv", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultLegacyCsvFileName);
             bool dryRun = args.Exists("dryrun");
             bool publish = args.Exists("publish");
 
@@ -102,6 +106,16 @@ namespace MisoLargeLoadStream
 
             if (!Regex.IsMatch(groupName, AcronymValidationAttribute.ValidationPattern))
                 throw new ArgumentException($"Device group name \"{groupName}\" is invalid - use only A-Z, 0-9, underscores or dashes.");
+
+            if (!string.Equals(Path.GetExtension(configFileName), ".xlsx", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"MISO configuration file \"{configFileName}\" must be an Excel .xlsx workbook.");
+
+            // Station name characters 1-4, MISO EMS model control area, e.g., MISO or EES_
+            string controlArea = (ConfigurationManager.AppSettings[ControlAreaSetting] ?? MisoNaming.DefaultControlArea).Trim().ToUpperInvariant();
+            string controlAreaError = MisoNaming.CheckControlArea(controlArea);
+
+            if (controlAreaError is not null)
+                throw new ConfigurationErrorsException($"{controlAreaError} Correct the \"{ControlAreaSetting}\" setting in \"{AppDomain.CurrentDomain.SetupInformation.ConfigurationFile}\".");
 
             // Published names derive from draft name, e.g., MISO_LLOUT_DRAFT -> MISO_LLOUT_LIVE / MISO_LLOUT_ARCHIVE_yyyyMMdd_HHmmss
             string baseName = outputName.EndsWith(DraftSuffix, StringComparison.Ordinal) && outputName.Length > DraftSuffix.Length ? outputName.Substring(0, outputName.Length - DraftSuffix.Length) : outputName;
@@ -112,7 +126,7 @@ namespace MisoLargeLoadStream
             WriteLine();
 
             if (dryRun)
-                WriteLine($"DRY RUN: no changes will be written to {(publish ? "the database" : "the CSV file or the database")}.", ConsoleColor.Cyan);
+                WriteLine($"DRY RUN: no changes will be written to {(publish ? "the database" : "the MISO workbook or the database")}.", ConsoleColor.Cyan);
 
             HostConfiguration host = HostConfiguration.Load();
 
@@ -120,7 +134,8 @@ namespace MisoLargeLoadStream
 
             if (!publish)
             {
-                WriteLine($"MISO CSV config:      {csvFileName}");
+                WriteLine($"MISO workbook:        {configFileName}");
+                WriteLine($"MISO control area:    {controlArea}");
                 WriteLine($"Device group:         {groupName}");
             }
 
@@ -155,9 +170,24 @@ namespace MisoLargeLoadStream
 
             WriteLine($"Device group \"{groupName}\" has {devices.Count:N0} selected device(s){(devices.Count > 0 ? $": {string.Join(", ", devices.Select(device => device.Acronym))}" : ".")}");
 
-            // Merge device group selection into MISO configuration
-            List<MisoConfigRow> existingRows = MisoConfigFile.Read(csvFileName);
-            bool csvExists = File.Exists(csvFileName);
+            // Merge device group selection into MISO configuration, importing CSV from earlier tool versions when there is no workbook yet
+            bool workbookExists = File.Exists(configFileName);
+            List<MisoConfigRow> existingRows;
+
+            if (workbookExists)
+            {
+                existingRows = MisoWorkbook.Read(configFileName);
+            }
+            else
+            {
+                existingRows = LegacyCsvFile.Read(legacyCsvFileName);
+
+                if (existingRows.Count > 0)
+                {
+                    WriteLine();
+                    WriteLine($"Importing {existingRows.Count:N0} row(s) from earlier MISO CSV configuration \"{legacyCsvFileName}\" - full names are split into naming parts.", ConsoleColor.Cyan);
+                }
+            }
 
             if (devices.Count == 0 && existingRows.Count == 0)
             {
@@ -167,26 +197,26 @@ namespace MisoLargeLoadStream
                 return 0;
             }
 
-            MisoConfiguration configuration = MisoConfiguration.Merge(existingRows, devices, phasors);
+            MisoConfiguration configuration = MisoConfiguration.Merge(existingRows, devices, phasors, builder.GetMeasurementSignalTypes(devices), controlArea);
 
             WriteLine();
 
-            if (configuration.IsModified || !csvExists)
+            if (configuration.IsModified || !workbookExists)
             {
-                WriteLine($"MISO CSV configuration changes ({configuration.Changes.Count:N0}):");
+                WriteLine($"MISO workbook changes ({configuration.Changes.Count:N0}):");
 
                 foreach (string change in configuration.Changes)
                     WriteLine($"    {change}");
 
                 if (!dryRun)
                 {
-                    MisoConfigFile.Write(csvFileName, configuration.Rows);
-                    WriteLine($"{(csvExists ? "Updated" : "Created")} MISO CSV configuration file with {configuration.Rows.Count:N0} row(s).", ConsoleColor.Green);
+                    MisoWorkbook.Write(configFileName, configuration.Rows);
+                    WriteLine($"{(workbookExists ? "Updated" : "Created")} MISO workbook with {configuration.Rows.Count:N0} row(s).", ConsoleColor.Green);
                 }
             }
             else
             {
-                WriteLine("MISO CSV configuration is current with device group selection.");
+                WriteLine("MISO workbook is current with device group selection.");
             }
 
             // Validate MISO configuration
@@ -208,7 +238,7 @@ namespace MisoLargeLoadStream
                     WriteLine($"ERROR: {error}", ConsoleColor.Red);
 
                 WriteLine();
-                WriteLine($"Draft output stream \"{outputName}\" was NOT updated - correct the {configuration.Errors.Count:N0} error(s) in the MISO CSV configuration file and run again.", ConsoleColor.Red);
+                WriteLine($"Draft output stream \"{outputName}\" was NOT updated - correct the {configuration.Errors.Count:N0} error(s) in the MISO workbook and run again.", ConsoleColor.Red);
                 return 1;
             }
 
@@ -231,7 +261,7 @@ namespace MisoLargeLoadStream
                     WriteLine($"Draft output stream \"{outputName}\" would be {(existing is null ? "created" : "rebuilt")} with:");
 
                 foreach (MisoOutputDevice outputDevice in configuration.OutputDevices)
-                    WriteLine($"    {outputDevice.StationName} (ID {outputDevice.IDCode}) <- {outputDevice.Device.Acronym}: {string.Join(", ", outputDevice.Phasors.Select(row => row.MisoSignalName))}");
+                    WriteLine($"    {outputDevice.StationName} (ID {outputDevice.IDCode}) <- {outputDevice.Device.Acronym}: {string.Join(", ", outputDevice.Phasors.Select(row => row.SignalName))}");
 
                 return existing?.Enabled ?? false ? 1 : 0;
             }
@@ -247,8 +277,8 @@ namespace MisoLargeLoadStream
             if (stationNames + idCodes + signalNames > 0)
             {
                 WriteLine();
-                WriteLine("Values that still appear to be tool generated proxies - replace with MISO assigned values in the CSV file as they become known:", ConsoleColor.Yellow);
-                WriteLine($"    Station names: {stationNames:N0}, ID codes: {idCodes:N0}, signal names: {signalNames:N0}", ConsoleColor.Yellow);
+                WriteLine("Values that still appear to be tool generated proxies - replace with MISO assigned values in the MISO workbook as they become known:", ConsoleColor.Yellow);
+                WriteLine($"    EMS station names: {stationNames:N0}, ID codes: {idCodes:N0}, EMS device names: {signalNames:N0}", ConsoleColor.Yellow);
             }
 
             WriteLine();
@@ -381,17 +411,22 @@ namespace MisoLargeLoadStream
             WriteLine("Creates / updates a disabled draft IEEE C37.118 output stream for MISO large load PMU requirements.");
             WriteLine();
             WriteLine("Usage:");
-            WriteLine("    MisoLargeLoadStream [-output=NAME] [-csv=FILE] [-group=NAME] [-dryrun] [-pause]");
+            WriteLine("    MisoLargeLoadStream [-output=NAME] [-config=FILE] [-group=NAME] [-csv=FILE] [-dryrun] [-pause]");
             WriteLine("    MisoLargeLoadStream -publish [-output=NAME] [-dryrun] [-pause]");
             WriteLine();
             WriteLine($"    -output    Draft output stream name, defaults to {DefaultOutputName}");
-            WriteLine($"    -csv       MISO CSV configuration file, defaults to {DefaultCsvFileName} in tool folder");
+            WriteLine($"    -config    MISO configuration workbook (.xlsx), defaults to {DefaultConfigFileName} in tool folder");
             WriteLine($"    -group     Device group used to select devices, defaults to {DefaultGroupName}");
+            WriteLine($"    -csv       CSV from earlier tool versions, imported once when workbook does not exist yet, defaults to");
+            WriteLine($"               {DefaultLegacyCsvFileName} in tool folder");
             WriteLine($"    -publish   After confirmation, publishes existing draft as-is: renames any live output stream (draft name with");
             WriteLine($"               \"{LiveSuffix}\" in place of \"{DraftSuffix}\") to a dated \"{ArchiveSuffix}\" name and disables it, then renames the");
             WriteLine($"               draft to the live name, enables it and initializes it in {HostService}");
-            WriteLine("    -dryrun    Report changes without writing CSV file or database");
+            WriteLine("    -dryrun    Report changes without writing workbook or database");
             WriteLine("    -pause     Wait for a key press before exiting (automatic when run without arguments)");
+            WriteLine();
+            WriteLine($"Station name characters 1-4 come from the \"{ControlAreaSetting}\" setting in MisoLargeLoadStream.exe.config,");
+            WriteLine($"defaulting to {MisoNaming.DefaultControlArea}.");
         }
 
         private static void WriteLine(string message = "", ConsoleColor? color = null)

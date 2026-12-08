@@ -201,6 +201,18 @@ namespace MisoLargeLoadStream
         }
 
         /// <summary>
+        /// Gets the distinct measurement signal type acronyms, e.g., FREQ or DFDT, defined for devices, keyed by device ID.
+        /// </summary>
+        public ILookup<int, string> GetMeasurementSignalTypes(IEnumerable<Device> devices)
+        {
+            return devices
+                .SelectMany(device => m_connection.RetrieveData("SELECT DISTINCT SignalType.Acronym FROM Measurement INNER JOIN SignalType ON Measurement.SignalTypeID = SignalType.ID WHERE Measurement.DeviceID = {0}", device.ID)
+                    .Rows.Cast<DataRow>()
+                    .Select(row => (deviceID: device.ID, signalType: row["Acronym"].ToString().Trim())))
+                .ToLookup(item => item.deviceID, item => item.signalType);
+        }
+
+        /// <summary>
         /// Gets existing output stream with specified acronym, if any.
         /// </summary>
         public OutputStream GetOutputStream(string acronym)
@@ -333,13 +345,13 @@ namespace MisoLargeLoadStream
                 foreach (MisoConfigRow row in outputDevice.Phasors)
                 {
                     Phasor phasor = row.Phasor;
-                    bool isVoltage = row.Type.StartsWith("V", StringComparison.OrdinalIgnoreCase);
+                    bool isVoltage = row.SigType.StartsWith("V", StringComparison.OrdinalIgnoreCase);
 
                     outputStreamDevicePhasorTable.AddNewRecord(new OutputStreamDevicePhasor
                     {
                         NodeID = m_nodeID,
                         OutputStreamDeviceID = outputStreamDevice.ID,
-                        Label = row.MisoSignalName,
+                        Label = row.SignalName,
                         Type = isVoltage ? "V" : "I",
                         Phase = phasor.Phase,
                         LoadOrder = ++phasorIndex,
@@ -356,7 +368,7 @@ namespace MisoLargeLoadStream
                     AddOutputMeasurement(outputStreamMeasurementTable, adapterID, device, $"{stationName}-PM{phasorIndex}", FindMeasurement(measurements, magnitudeType, phasor.SourceIndex), $"{phasor.Label} magnitude");
                 }
 
-                m_log($"    {stationName} (ID {outputDevice.IDCode}) <- {device.Acronym}: {string.Join(", ", outputDevice.Phasors.Select(row => row.MisoSignalName))}");
+                m_log($"    {stationName} (ID {outputDevice.IDCode}) <- {device.Acronym}: {string.Join(", ", outputDevice.Phasors.Select(row => row.SignalName))}");
             }
 
             // Track update by user with timestamp
