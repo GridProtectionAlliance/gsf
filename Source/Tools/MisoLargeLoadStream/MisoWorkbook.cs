@@ -118,7 +118,7 @@ namespace MisoLargeLoadStream
             ColumnDefinition[] columns =
             [
                 new() { Name = nameof(MisoConfigRow.SourceDevice), Kind = ColumnKind.Tool, Width = 22, DataStyle = Style.DataTool,
-                    Instructions = "openHistorian source device\n(tool maintained)",
+                    Instructions = "Host application\nsource device\n(tool maintained)",
                     Get = row => row.SourceDevice, Set = (row, value) => row.SourceDevice = value },
 
                 new() { Name = nameof(MisoConfigRow.SourcePhasor), Kind = ColumnKind.Tool, Width = 24, DataStyle = Style.DataTool,
@@ -412,16 +412,17 @@ namespace MisoLargeLoadStream
         /// Writes MISO configuration rows to workbook, regenerating its layout.
         /// </summary>
         /// <param name="fileName">Workbook file name.</param>
+        /// <param name="hostName">Host application name, e.g., openHistorian, for workbook instructions.</param>
         /// <param name="rows">Rows to write.</param>
         /// <exception cref="IOException">File could not be written, e.g., it is open in Excel.</exception>
-        public static void Write(string fileName, IReadOnlyList<MisoConfigRow> rows)
+        public static void Write(string fileName, IReadOnlyList<MisoConfigRow> rows, string hostName)
         {
             byte[] content;
 
             using (MemoryStream stream = new())
             {
                 using (SpreadsheetDocument document = SpreadsheetDocument.Create(stream, SpreadsheetDocumentType.Workbook))
-                    BuildWorkbook(document, rows);
+                    BuildWorkbook(document, rows, hostName);
 
                 content = stream.ToArray();
             }
@@ -454,7 +455,7 @@ namespace MisoLargeLoadStream
             }
         }
 
-        private static void BuildWorkbook(SpreadsheetDocument document, IReadOnlyList<MisoConfigRow> rows)
+        private static void BuildWorkbook(SpreadsheetDocument document, IReadOnlyList<MisoConfigRow> rows, string hostName)
         {
             WorkbookPart workbookPart = document.AddWorkbookPart();
             workbookPart.Workbook = new Workbook();
@@ -466,7 +467,7 @@ namespace MisoLargeLoadStream
             dataPart.Worksheet = CreateDataWorksheet(rows, out string filterRange);
 
             WorksheetPart instructionsPart = workbookPart.AddNewPart<WorksheetPart>();
-            instructionsPart.Worksheet = CreateInstructionsWorksheet();
+            instructionsPart.Worksheet = CreateInstructionsWorksheet(hostName);
 
             workbookPart.Workbook.Append(
                 new Sheets(
@@ -716,14 +717,14 @@ namespace MisoLargeLoadStream
             return validation;
         }
 
-        private static Worksheet CreateInstructionsWorksheet()
+        private static Worksheet CreateInstructionsWorksheet(string hostName)
         {
             (uint style, string text)[] lines =
             [
                 (Style.Title, "MISO Large Load PMU Output Stream Configuration"),
                 (Style.Text, ""),
                 (Style.Heading, "How this workbook is used"),
-                (Style.Text, "• Select the large load devices to send to MISO in the openHistorian web interface Device Groups page, then run MisoLargeLoadStream.exe."),
+                (Style.Text, $"• Select the large load devices to send to MISO in the {hostName} web interface Device Groups page, then run MisoLargeLoadStream.exe."),
                 (Style.Text, "• The tool adds a row for the frequency, ROCOF and each phasor of every selected device, pre-filled with proxy values. Replace proxies with MISO assigned values."),
                 (Style.Text, "• Each run validates every included row against MISO BPM-033 and rebuilds the disabled draft output stream. Any error stops the run before the draft is changed - correct the reported rows and run again."),
                 (Style.Text, "• Run the tool with -publish to make the draft the live output stream."),

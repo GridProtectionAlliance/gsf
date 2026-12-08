@@ -114,7 +114,7 @@ namespace MisoLargeLoadStream
             int? companyID = string.IsNullOrWhiteSpace(companyAcronym) ? null :
                 m_connection.ExecuteScalar<int?>("SELECT ID FROM Company WHERE Acronym = {0}", companyAcronym);
 
-            // Field values match those used by device group web page in openHistorian
+            // Field values match those used by device group web page in host applications, e.g., openHistorian
             group = new Device
             {
                 NodeID = m_nodeID,

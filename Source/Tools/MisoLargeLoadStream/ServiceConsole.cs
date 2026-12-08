@@ -32,7 +32,7 @@ namespace MisoLargeLoadStream
 {
     /// <summary>
     /// Initializes an adapter in the running host service by driving its console application,
-    /// i.e., openHistorianConsole.exe, with an "Initialize" command.
+    /// e.g., openHistorianConsole.exe, with an "Initialize" command.
     /// </summary>
     /// <remarks>
     /// The tool writes output stream changes straight into the configuration database, but the running

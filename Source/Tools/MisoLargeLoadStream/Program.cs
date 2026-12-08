@@ -41,16 +41,16 @@ namespace MisoLargeLoadStream
 {
     /// <summary>
     /// Creates / updates a disabled draft IEEE C37.118 output stream that meets MISO BPM-033 large load PMU
-    /// requirements, based on devices selected in an openHistorian device group and a local MISO configuration workbook.
+    /// requirements, based on devices selected in a host application device group, e.g., in openHistorian, openPDC or SIEGate,
+    /// and a local MISO configuration workbook.
     /// </summary>
     internal static class Program
     {
+        private const string DefaultHostApplication = "openHistorian";
         private const string DefaultOutputName = "MISO_LLOUT_DRAFT";
         private const string DraftSuffix = "_DRAFT";
         private const string LiveSuffix = "_LIVE";
         private const string ArchiveSuffix = "_ARCHIVE";
-        private const string HostService = "openHistorian";
-        private const string HostConsoleExecutableName = "openHistorianConsole.exe";
         private const string DefaultGroupName = "MISO_LARGE_LOADS";
         private const string DefaultGroupDescription = "MISO Large Loads";
         private const string DefaultConfigFileName = "MisoLargeLoads.xlsx";
@@ -98,11 +98,16 @@ namespace MisoLargeLoadStream
                 return 0;
             }
 
-            string outputName = (args.TryGetValue("output", out string setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultOutputName).Trim().ToUpperInvariant();
+            string hostApplication = (args.TryGetValue("host", out string setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultHostApplication).Trim();
+            string outputName = (args.TryGetValue("output", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultOutputName).Trim().ToUpperInvariant();
             string groupName = (args.TryGetValue("group", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultGroupName).Trim().ToUpperInvariant();
             string configFileName = FilePath.GetAbsolutePath(args.TryGetValue("config", out setting) && !string.IsNullOrWhiteSpace(setting) ? setting : DefaultConfigFileName);
             bool dryRun = args.Exists("dryrun");
             bool publish = args.Exists("publish");
+
+            // Host name is used in registry key, file and service names, so it is a simple name, not a path
+            if (!Regex.IsMatch(hostApplication, @"^[A-Za-z][A-Za-z0-9_.-]*$"))
+                throw new ArgumentException($"Host application \"{hostApplication}\" is invalid - use the host application name, e.g., openHistorian, openPDC or SIEGate.");
 
             if (!Regex.IsMatch(outputName, AcronymValidationAttribute.ValidationPattern))
                 throw new ArgumentException($"Output stream name \"{outputName}\" is invalid - use only A-Z, 0-9, underscores or dashes.");
@@ -127,9 +132,10 @@ namespace MisoLargeLoadStream
             if (dryRun)
                 WriteLine($"DRY RUN: no changes will be written to {(publish ? "the database" : "the MISO workbook or the database")}.", ConsoleColor.Cyan);
 
-            HostConfiguration host = HostConfiguration.Load();
+            HostConfiguration host = HostConfiguration.Load(hostApplication);
 
-            WriteLine($"openHistorian config: {host.ConfigFileName}");
+            WriteLine($"Host application:     {host.Name}");
+            WriteLine($"Host config:          {host.ConfigFileName}");
 
             if (!publish)
             {
@@ -177,8 +183,7 @@ namespace MisoLargeLoadStream
                     $"Created device group \"{groupName}\".", ConsoleColor.Green);
 
                 WriteLine();
-                WriteLine("Select the large load devices to send to MISO using the openHistorian web interface");
-                WriteLine("Device Groups page, e.g., http://localhost:8180/DeviceGroups.cshtml, then run this tool again.");
+                WriteSelectDevicesHint(host, "Select");
                 return 0;
             }
 
@@ -194,8 +199,7 @@ namespace MisoLargeLoadStream
             if (devices.Count == 0 && existingRows.Count == 0)
             {
                 WriteLine();
-                WriteLine("No devices selected - select the large load devices to send to MISO using the openHistorian web interface");
-                WriteLine("Device Groups page, e.g., http://localhost:8180/DeviceGroups.cshtml, then run this tool again.");
+                WriteSelectDevicesHint(host, "No devices selected - select");
                 return 0;
             }
 
@@ -220,7 +224,7 @@ namespace MisoLargeLoadStream
 
                 if (!dryRun)
                 {
-                    MisoWorkbook.Write(configFileName, configuration.Rows);
+                    MisoWorkbook.Write(configFileName, configuration.Rows, host.Name);
                     WriteLine($"{(workbookExists ? "Updated" : "Created")} MISO workbook with {configuration.Rows.Count:N0} row(s).", ConsoleColor.Green);
                 }
             }
@@ -343,7 +347,7 @@ namespace MisoLargeLoadStream
 
             WriteLine($"    2) Publish draft output stream \"{draftName}\" ({draftDevices:N0} device(s), {draftPhasors:N0} phasor(s), TCP command channel: {draft.CommandChannel}):");
             WriteLine($"       rename to \"{liveName}\" and enable");
-            WriteLine($"    3) Initialize \"{liveName}\" in {HostService}");
+            WriteLine($"    3) Initialize \"{liveName}\" in {host.Name}");
 
             // A changed listening port would break the MISO connection, e.g., firewall rules
             if (live is not null && !string.Equals(NormalizeSettings(live.CommandChannel), NormalizeSettings(draft.CommandChannel), StringComparison.OrdinalIgnoreCase))
@@ -384,18 +388,18 @@ namespace MisoLargeLoadStream
             if (runtimeID is null)
                 WriteLine($"WARNING: Failed to find runtime ID for \"{liveName}\" - skipped adapter initialization.", ConsoleColor.Yellow);
             else
-                initialized = ServiceConsole.InitializeAdapter(Path.Combine(host.InstallPath, HostConsoleExecutableName), HostService, runtimeID.Value, liveName, WriteLine);
+                initialized = ServiceConsole.InitializeAdapter(host.ConsoleExecutablePath, host.Name, runtimeID.Value, liveName, WriteLine);
 
             WriteLine();
 
             if (initialized)
             {
-                WriteLine($"Live output stream \"{liveName}\" was initialized in {HostService}.", ConsoleColor.Green);
+                WriteLine($"Live output stream \"{liveName}\" was initialized in {host.Name}.", ConsoleColor.Green);
             }
             else
             {
                 WriteLine($"WARNING: Initialization of \"{liveName}\" was not confirmed. The database changes are published; to apply them", ConsoleColor.Yellow);
-                WriteLine($"         now, run \"Initialize {runtimeID?.ToString() ?? liveName}\" in {HostConsoleExecutableName}, or restart the {HostService} service.", ConsoleColor.Yellow);
+                WriteLine($"         now, run \"Initialize {runtimeID?.ToString() ?? liveName}\" in {host.ConsoleExecutableName}, or restart the {host.Name} service.", ConsoleColor.Yellow);
             }
 
             WriteLine();
@@ -416,20 +420,29 @@ namespace MisoLargeLoadStream
             return string.Equals(response, "Y", StringComparison.OrdinalIgnoreCase) || string.Equals(response, "YES", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static void WriteSelectDevicesHint(HostConfiguration host, string prefix)
+        {
+            string pageURL = host.DeviceGroupsPageURL;
+
+            WriteLine($"{prefix} the large load devices to send to MISO using the {host.Name} web interface Device Groups page{(pageURL is null ? "," : $", e.g., {pageURL},")}");
+            WriteLine("then run this tool again.");
+        }
+
         private static void ShowUsage()
         {
             WriteLine("Creates / updates a disabled draft IEEE C37.118 output stream for MISO large load PMU requirements.");
             WriteLine();
             WriteLine("Usage:");
-            WriteLine("    MisoLargeLoadStream [-output=NAME] [-config=FILE] [-group=NAME] [-dryrun] [-pause]");
-            WriteLine("    MisoLargeLoadStream -publish [-output=NAME] [-dryrun] [-pause]");
+            WriteLine("    MisoLargeLoadStream [-host=NAME] [-output=NAME] [-config=FILE] [-group=NAME] [-dryrun] [-pause]");
+            WriteLine("    MisoLargeLoadStream -publish [-host=NAME] [-output=NAME] [-dryrun] [-pause]");
             WriteLine();
+            WriteLine($"    -host      Host application, e.g., openHistorian, openPDC or SIEGate, defaults to {DefaultHostApplication}");
             WriteLine($"    -output    Draft output stream name, defaults to {DefaultOutputName}");
             WriteLine($"    -config    MISO configuration workbook (.xlsx), defaults to {DefaultConfigFileName} in tool folder");
             WriteLine($"    -group     Device group used to select devices, defaults to {DefaultGroupName}");
             WriteLine( "    -publish   After confirmation, publishes existing draft as-is: renames any live output stream (draft name with");
             WriteLine($"               \"{LiveSuffix}\" in place of \"{DraftSuffix}\") to a dated \"{ArchiveSuffix}\" name and disables it, then renames the");
-            WriteLine($"               draft to the live name, enables it and initializes it in {HostService}");
+            WriteLine( "               draft to the live name, enables it and initializes it in the host application");
             WriteLine( "    -dryrun    Report changes without writing workbook or database");
             WriteLine( "    -pause     Wait for a key press before exiting (automatic when run without arguments)");
             WriteLine();

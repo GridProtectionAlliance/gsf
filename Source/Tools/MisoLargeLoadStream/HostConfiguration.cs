@@ -23,42 +23,55 @@
 
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using GSF.Configuration;
 using Microsoft.Win32;
 
 namespace MisoLargeLoadStream
 {
     /// <summary>
-    /// Locates the installed openHistorian host application and loads its database settings.
+    /// Locates an installed GPA host application, e.g., openHistorian, openPDC or SIEGate, and loads its database settings.
     /// </summary>
+    /// <remarks>
+    /// Host applications follow the same conventions: install path in registry value
+    /// <c>HKEY_LOCAL_MACHINE\SOFTWARE\Grid Protection Alliance\{host}\InstallPath</c>, service and configuration file
+    /// named after the host, i.e., <c>{host}.exe.config</c>, and a <c>{host}Console.exe</c> remote console.
+    /// </remarks>
     public sealed class HostConfiguration
     {
-        private const string RegistryKeyPath = @"SOFTWARE\Grid Protection Alliance\openHistorian";
+        private const string RegistryKeyBasePath = @"SOFTWARE\Grid Protection Alliance";
         private const string RegistryValueName = "InstallPath";
-        private const string HostExecutableName = "openHistorian.exe";
 
-        private HostConfiguration(string installPath, string configFileName, Guid nodeID, string connectionString, string dataProviderString, string companyAcronym)
+        private HostConfiguration(string name, string installPath, string configFileName, Guid nodeID, string connectionString, string dataProviderString, string companyAcronym, string webHostURL)
         {
+            Name = name;
             InstallPath = installPath;
             ConfigFileName = configFileName;
             NodeID = nodeID;
             ConnectionString = connectionString;
             DataProviderString = dataProviderString;
             CompanyAcronym = companyAcronym;
+            WebHostURL = webHostURL;
         }
 
         /// <summary>
-        /// Gets the openHistorian installation path.
+        /// Gets the host application name, e.g., openHistorian, as registered - also its service name.
+        /// </summary>
+        public string Name { get; }
+
+        /// <summary>
+        /// Gets the host application installation path.
         /// </summary>
         public string InstallPath { get; }
 
         /// <summary>
-        /// Gets the full path to the openHistorian host configuration file.
+        /// Gets the full path to the host application configuration file.
         /// </summary>
         public string ConfigFileName { get; }
 
         /// <summary>
-        /// Gets the node ID of the openHistorian host.
+        /// Gets the node ID of the host application.
         /// </summary>
         public Guid NodeID { get; }
 
@@ -78,21 +91,57 @@ namespace MisoLargeLoadStream
         public string CompanyAcronym { get; }
 
         /// <summary>
-        /// Locates openHistorian installation via registry and loads needed settings from its configuration file.
+        /// Gets the host application web hosting URL, e.g., http://+:8180, if any.
         /// </summary>
-        /// <exception cref="InvalidOperationException">openHistorian is not properly installed.</exception>
-        public static HostConfiguration Load()
+        public string WebHostURL { get; }
+
+        /// <summary>
+        /// Gets the file name of the host application remote console, e.g., openHistorianConsole.exe.
+        /// </summary>
+        public string ConsoleExecutableName => $"{Name}Console.exe";
+
+        /// <summary>
+        /// Gets the full path to the host application remote console.
+        /// </summary>
+        public string ConsoleExecutablePath => Path.Combine(InstallPath, ConsoleExecutableName);
+
+        /// <summary>
+        /// Gets the local URL of the host application web interface Device Groups page, if host has a web interface.
+        /// </summary>
+        public string DeviceGroupsPageURL
         {
-            string installPath = GetInstallPath();
+            get
+            {
+                if (string.IsNullOrWhiteSpace(WebHostURL))
+                    return null;
+
+                // Wildcard bindings, e.g., http://+:8180 or http://*:8180, are reached locally through localhost
+                string baseURL = Regex.Replace(WebHostURL.Trim(), @"^(\w+://)[+*](?=[:/]|$)", "$1localhost").TrimEnd('/');
+                return $"{baseURL}/DeviceGroups.cshtml";
+            }
+        }
+
+        /// <summary>
+        /// Locates host application installation via registry and loads needed settings from its configuration file.
+        /// </summary>
+        /// <param name="hostApplication">Host application name, e.g., openHistorian, openPDC or SIEGate.</param>
+        /// <exception cref="InvalidOperationException">Host application is not properly installed.</exception>
+        public static HostConfiguration Load(string hostApplication)
+        {
+            (string name, string installPath) = GetInstallPath(hostApplication);
 
             if (string.IsNullOrWhiteSpace(installPath))
-                throw new InvalidOperationException($"openHistorian is not properly installed: registry value \"HKEY_LOCAL_MACHINE\\{RegistryKeyPath}\\{RegistryValueName}\" was not found.");
+                throw new InvalidOperationException($"{hostApplication} is not properly installed: registry value \"HKEY_LOCAL_MACHINE\\{RegistryKeyBasePath}\\{hostApplication}\\{RegistryValueName}\" was not found.");
 
-            string executableName = Path.Combine(installPath, HostExecutableName);
+            string executableName = Path.Combine(installPath, $"{name}.exe");
             string configFileName = $"{executableName}.config";
 
+            // Configuration file is opened through its executable, so both must exist
+            if (!File.Exists(executableName))
+                throw new InvalidOperationException($"{name} is not properly installed: host executable \"{executableName}\" was not found.");
+
             if (!File.Exists(configFileName))
-                throw new InvalidOperationException($"openHistorian is not properly installed: configuration file \"{configFileName}\" was not found.");
+                throw new InvalidOperationException($"{name} is not properly installed: configuration file \"{configFileName}\" was not found.");
 
             // GSF configuration file API handles encrypted and environment based values
             CategorizedSettingsElementCollection systemSettings = ConfigurationFile.Open(configFileName).Settings["systemSettings"];
@@ -101,29 +150,37 @@ namespace MisoLargeLoadStream
             string connectionString = systemSettings["ConnectionString"]?.Value;
             string dataProviderString = systemSettings["DataProviderString"]?.Value;
             string companyAcronym = systemSettings["CompanyAcronym"]?.Value;
+            string webHostURL = systemSettings["WebHostURL"]?.Value;
 
             if (!Guid.TryParse(nodeIDSetting, out Guid nodeID))
-                throw new InvalidOperationException($"Failed to read valid \"NodeID\" from openHistorian configuration file \"{configFileName}\".");
+                throw new InvalidOperationException($"Failed to read valid \"NodeID\" from {name} configuration file \"{configFileName}\".");
 
             if (string.IsNullOrWhiteSpace(connectionString) || string.IsNullOrWhiteSpace(dataProviderString))
-                throw new InvalidOperationException($"Failed to read database settings from openHistorian configuration file \"{configFileName}\".");
+                throw new InvalidOperationException($"Failed to read database settings from {name} configuration file \"{configFileName}\".");
 
-            return new HostConfiguration(installPath, configFileName, nodeID, connectionString, dataProviderString, companyAcronym);
+            return new HostConfiguration(name, installPath, configFileName, nodeID, connectionString, dataProviderString, companyAcronym, webHostURL);
         }
 
-        private static string GetInstallPath()
+        // Returns host name as registered, so casing matches installed file names, e.g., "openpdc" -> "openPDC"
+        private static (string name, string installPath) GetInstallPath(string hostApplication)
         {
             // Check 64-bit registry view first, then 32-bit view
             foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
             {
                 using RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
-                using RegistryKey key = baseKey.OpenSubKey(RegistryKeyPath);
+                using RegistryKey gpaKey = baseKey.OpenSubKey(RegistryKeyBasePath);
+                string name = gpaKey?.GetSubKeyNames().FirstOrDefault(subKeyName => string.Equals(subKeyName, hostApplication, StringComparison.OrdinalIgnoreCase));
+
+                if (name is null)
+                    continue;
+
+                using RegistryKey key = gpaKey.OpenSubKey(name);
 
                 if (key?.GetValue(RegistryValueName) is string installPath && !string.IsNullOrWhiteSpace(installPath))
-                    return installPath.Trim();
+                    return (name, installPath.Trim());
             }
 
-            return null;
+            return (hostApplication, null);
         }
     }
 }
