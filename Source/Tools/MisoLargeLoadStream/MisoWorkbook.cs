@@ -55,6 +55,11 @@ namespace MisoLargeLoadStream
         public const string DataSheetName = "MISO Signals";
 
         private const string InstructionsSheetName = "Instructions";
+
+        // Hidden defined name holding workbook layout version - increment LayoutVersion whenever columns, protection,
+        // validation or formatting change so that workbooks created by earlier tool versions are rewritten
+        private const string LayoutName = "MisoWorkbookLayout";
+        private const int LayoutVersion = 4;
         private const uint BandRow = 1;
         private const uint InstructionsRow = 2;
         private const uint HeaderRow = 3;
@@ -84,6 +89,9 @@ namespace MisoLargeLoadStream
             public const uint Title = 16;
             public const uint Text = 17;
             public const uint Heading = 18;
+            public const uint DataFollowCenter = 19;
+            public const uint DataFollowMono = 20;
+            public const uint DataFollowNumber2 = 21;
         }
 
         private sealed class ColumnDefinition
@@ -97,6 +105,9 @@ namespace MisoLargeLoadStream
             public Func<MisoConfigRow, string> Get;
             public Action<MisoConfigRow, string> Set;
             public Func<uint, string> Formula;  // Formula for computed column, given row number
+            public uint? FollowStyle;           // Device level column: style of rows that follow device's first row
+            public Func<MisoConfigRow, bool> GetFollows;        // Editable column whose blank rows follow device's first row
+            public Action<MisoConfigRow, bool> SetFollows;
             public string Letter;
         }
 
@@ -118,20 +129,20 @@ namespace MisoLargeLoadStream
                     Instructions = $"Y or N\n\n{MisoNaming.FrequencyKey} / {MisoNaming.RocofKey}\nare always Y",
                     Get = row => row.Include ? "Y" : "N", Set = (row, value) => { row.Include = LegacyCsvFile.ParseInclude(value); row.IncludeDefined = value.Trim().Length > 0; } },
 
-                new() { Name = nameof(MisoConfigRow.MisoIDCode), Kind = ColumnKind.User, Width = 12, DataStyle = Style.DataUserCenter, Numeric = true,
-                    Instructions = "MISO assigned PMU\nID code\nnumber 1-65535\nsame on all rows\nof a device",
+                new() { Name = nameof(MisoConfigRow.MisoIDCode), Kind = ColumnKind.User, Width = 12, DataStyle = Style.DataUserCenter, Numeric = true, FollowStyle = Style.DataFollowCenter,
+                    Instructions = "MISO assigned PMU\nID code\nnumber 1-65535\n\nedit first device row,\nother rows follow",
                     Get = row => row.MisoIDCode, Set = (row, value) => row.MisoIDCode = value },
 
-                new() { Name = nameof(MisoConfigRow.StnControlArea), Kind = ColumnKind.Tool, Width = 11, DataStyle = Style.DataToolMono,
-                    Instructions = "Characters 1-4\nMISO control area\n(tool maintained from\nMisoControlArea\nconfig setting)",
+                new() { Name = nameof(MisoConfigRow.StnControlArea), Kind = ColumnKind.User, Width = 13, DataStyle = Style.DataUserMono, FollowStyle = Style.DataFollowMono,
+                    Instructions = "Characters 1-4\nMISO control area\nEXACTLY 4 characters\nA-Z 0-9 _, no spaces\n\nedit first device row,\nother rows follow",
                     Get = row => row.StnControlArea, Set = (row, value) => row.StnControlArea = value },
 
-                new() { Name = nameof(MisoConfigRow.StnEmsStation), Kind = ColumnKind.User, Width = 15, DataStyle = Style.DataUserMono,
-                    Instructions = "Characters 5-14\nMISO EMS station name\nEXACTLY 10 characters\nA-Z 0-9 _, no spaces\npad with _",
+                new() { Name = nameof(MisoConfigRow.StnEmsStation), Kind = ColumnKind.User, Width = 15, DataStyle = Style.DataUserMono, FollowStyle = Style.DataFollowMono,
+                    Instructions = "Characters 5-14\nMISO EMS station name\nEXACTLY 10 characters\nA-Z 0-9 _, no spaces\npad with _\nedit first device row,\nother rows follow",
                     Get = row => row.StnEmsStation, Set = (row, value) => row.StnEmsStation = value },
 
-                new() { Name = nameof(MisoConfigRow.StnDeviceID), Kind = ColumnKind.User, Width = 11, DataStyle = Style.DataUserNumber2, Numeric = true,
-                    Instructions = "Characters 15-16\nPMU device ID\nwithin station\nnumber 1-99\n(shown as 01-99)",
+                new() { Name = nameof(MisoConfigRow.StnDeviceID), Kind = ColumnKind.User, Width = 11, DataStyle = Style.DataUserNumber2, Numeric = true, FollowStyle = Style.DataFollowNumber2,
+                    Instructions = "Characters 15-16\nPMU device ID\nwithin station\nnumber 1-99\n(shown as 01-99)\nedit first device row,\nother rows follow",
                     Get = row => row.StnDeviceID, Set = (row, value) => row.StnDeviceID = value },
 
                 new() { Name = "MisoStationName", Kind = ColumnKind.Computed, Width = 21, DataStyle = Style.DataComputedMono,
@@ -143,8 +154,9 @@ namespace MisoLargeLoadStream
                     Get = row => row.SigLocation, Set = (row, value) => row.SigLocation = value },
 
                 new() { Name = nameof(MisoConfigRow.SigNominalKV), Kind = ColumnKind.User, Width = 12, DataStyle = Style.DataUserNumber3, Numeric = true,
-                    Instructions = "Characters 2-4\nnominal kV, rounded\nto whole number\nnumber 1-999\n(shown as 001-999)",
-                    Get = row => row.SigNominalKV, Set = (row, value) => row.SigNominalKV = value },
+                    Instructions = "Characters 2-4\nnominal kV, rounded\nto whole number\nnumber 1-999\n(shown as 001-999)\nblank rows follow\nfirst device row",
+                    Get = row => row.SigNominalKV, Set = (row, value) => row.SigNominalKV = value,
+                    GetFollows = row => row.SigNominalKVFollows, SetFollows = (row, follows) => row.SigNominalKVFollows = follows },
 
                 new() { Name = nameof(MisoConfigRow.SigEmsDevice), Kind = ColumnKind.User, Width = 15, DataStyle = Style.DataUserMono,
                     Instructions = $"Characters 5-13\nMISO EMS device name\nEXACTLY 9 characters\nA-Z 0-9 _, no spaces\npad with _\n({MisoNaming.FrequencyDeviceName} for freq/ROCOF)",
@@ -195,11 +207,13 @@ namespace MisoLargeLoadStream
         /// Reads MISO configuration rows from workbook.
         /// </summary>
         /// <param name="fileName">Workbook file name.</param>
+        /// <param name="layoutCurrent">Set to <c>true</c> when workbook was written with current layout; otherwise, it should be rewritten.</param>
         /// <returns>Rows read from workbook; empty list if file does not exist.</returns>
         /// <exception cref="InvalidDataException">Workbook format is invalid.</exception>
-        public static List<MisoConfigRow> Read(string fileName)
+        public static List<MisoConfigRow> Read(string fileName, out bool layoutCurrent)
         {
             List<MisoConfigRow> rows = [];
+            layoutCurrent = false;
 
             if (!File.Exists(fileName))
                 return rows;
@@ -208,6 +222,10 @@ namespace MisoLargeLoadStream
             using SpreadsheetDocument document = OpenDocument(stream, fileName);
 
             WorkbookPart workbookPart = document.WorkbookPart ?? throw new InvalidDataException($"MISO configuration workbook \"{fileName}\" has no workbook part.");
+
+            string layout = workbookPart.Workbook.DefinedNames?.Elements<DefinedName>().FirstOrDefault(name => string.Equals(name.Name?.Value, LayoutName, StringComparison.OrdinalIgnoreCase))?.Text;
+            layoutCurrent = int.TryParse(layout?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int version) && version == LayoutVersion;
+
             Sheet[] sheets = [.. workbookPart.Workbook.Sheets?.Elements<Sheet>() ?? []];
             Sheet sheet = sheets.FirstOrDefault(item => string.Equals(item.Name?.Value, DataSheetName, StringComparison.OrdinalIgnoreCase)) ?? sheets.FirstOrDefault() ??
                 throw new InvalidDataException($"MISO configuration workbook \"{fileName}\" has no worksheets.");
@@ -218,6 +236,7 @@ namespace MisoLargeLoadStream
 
             // Load cell values by row number and column index
             SortedDictionary<uint, Dictionary<int, string>> values = [];
+            HashSet<long> formulaCells = [];
             uint nextRowIndex = 1;
 
             foreach (Row row in sheetData?.Elements<Row>() ?? [])
@@ -233,6 +252,9 @@ namespace MisoLargeLoadStream
                     int columnIndex = cell.CellReference?.Value is { } reference ? GetColumnIndex(reference) : nextColumnIndex;
                     nextColumnIndex = columnIndex + 1;
                     cells[columnIndex] = GetCellValue(cell, sharedStrings);
+
+                    if (cell.CellFormula is not null)
+                        formulaCells.Add(FormulaCellKey(rowIndex, columnIndex));
                 }
 
                 values[rowIndex] = cells;
@@ -273,8 +295,42 @@ namespace MisoLargeLoadStream
                 rows.Add(row);
             }
 
+            // Device level columns should follow each device's first row with a formula - when they do not, e.g., after a conflict
+            // between device rows was corrected, layout is reported as out of date so workbook is rewritten with formulas restored
+            int[] followColumns = [.. s_columns.Where(column => column.FollowStyle is not null).Select(column => columnIndexes[column.Name])];
+            ColumnDefinition[] editableFollowColumns = [.. s_columns.Where(column => column.SetFollows is not null)];
+            Dictionary<string, MisoConfigRow> firstDeviceRows = new(StringComparer.OrdinalIgnoreCase);
+
+            foreach (MisoConfigRow row in rows)
+            {
+                if (!firstDeviceRows.TryGetValue(row.SourceDevice ?? string.Empty, out MisoConfigRow firstRow))
+                {
+                    firstDeviceRows[row.SourceDevice ?? string.Empty] = row;
+                    continue;
+                }
+
+                if (followColumns.Any(columnIndex => !formulaCells.Contains(FormulaCellKey((uint)row.LineNumber, columnIndex))))
+                    layoutCurrent = false;
+
+                // Editable columns follow device's first row where workbook has a formula - earlier layouts had no formulas, so
+                // there a blank value, or one matching device's first row, is taken as following it
+                foreach (ColumnDefinition column in editableFollowColumns)
+                {
+                    bool hasFormula = formulaCells.Contains(FormulaCellKey((uint)row.LineNumber, columnIndexes[column.Name]));
+                    string value = column.Get(row) ?? string.Empty;
+
+                    column.SetFollows(row, hasFormula || version < 4 && (value.Length == 0 || string.Equals(value, column.Get(firstRow), StringComparison.OrdinalIgnoreCase)));
+
+                    // A blank value without formula, e.g., a cleared cell, is rewritten with formula restored
+                    if (!hasFormula && value.Length == 0)
+                        layoutCurrent = false;
+                }
+            }
+
             return rows;
         }
+
+        private static long FormulaCellKey(uint rowIndex, int columnIndex) => ((long)rowIndex << 16) | (uint)columnIndex;
 
         private static SpreadsheetDocument OpenDocument(Stream stream, string fileName)
         {
@@ -414,7 +470,8 @@ namespace MisoLargeLoadStream
                     new Sheet { Name = DataSheetName, SheetId = 1, Id = workbookPart.GetIdOfPart(dataPart) },
                     new Sheet { Name = InstructionsSheetName, SheetId = 2, Id = workbookPart.GetIdOfPart(instructionsPart) }),
                 new DefinedNames(
-                    new DefinedName($"'{DataSheetName}'!{filterRange}") { Name = "_xlnm._FilterDatabase", LocalSheetId = 0, Hidden = true }),
+                    new DefinedName($"'{DataSheetName}'!{filterRange}") { Name = "_xlnm._FilterDatabase", LocalSheetId = 0, Hidden = true },
+                    new DefinedName(LayoutVersion.ToString(CultureInfo.InvariantCulture)) { Name = LayoutName, Hidden = true }),
                 // Formulas are recalculated when opened, so computed names are current even if cached values were not
                 new CalculationProperties { CalculationId = 191029, FullCalculationOnLoad = true });
 
@@ -438,7 +495,7 @@ namespace MisoLargeLoadStream
             sheetData.Append(bandRow);
 
             // Row 2: instructions
-            Row instructionsRow = new() { RowIndex = InstructionsRow, Height = 82, CustomHeight = true };
+            Row instructionsRow = new() { RowIndex = InstructionsRow, Height = 96, CustomHeight = true };
 
             foreach (ColumnDefinition column in s_columns)
             {
@@ -471,12 +528,33 @@ namespace MisoLargeLoadStream
 
             sheetData.Append(headerRow);
 
+            // Device level columns are edited on the first row of each device - other rows follow it with a locked formula, unless
+            // the device's rows currently disagree, in which case values are kept as-is so the conflict stays visible to correct
+            Dictionary<string, uint> firstDeviceRows = new(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> conflicts = new(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (!firstDeviceRows.ContainsKey(rows[i].SourceDevice ?? string.Empty))
+                    firstDeviceRows[rows[i].SourceDevice ?? string.Empty] = FirstDataRow + (uint)i;
+            }
+
+            foreach (IGrouping<string, MisoConfigRow> deviceRows in rows.GroupBy(row => row.SourceDevice ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (ColumnDefinition column in s_columns.Where(column => column.FollowStyle is not null))
+                {
+                    if (MisoNaming.DistinctValues(deviceRows, column.Get).Length > 1)
+                        conflicts.Add($"{deviceRows.Key}\0{column.Name}");
+                }
+            }
+
             // Data rows
             for (int i = 0; i < rows.Count; i++)
             {
                 MisoConfigRow row = rows[i];
                 uint rowIndex = FirstDataRow + (uint)i;
                 Row dataRow = new() { RowIndex = rowIndex };
+                uint firstDeviceRow = firstDeviceRows[row.SourceDevice ?? string.Empty];
 
                 // Validation messages that follow refer to the workbook row
                 row.LineNumber = (int)rowIndex;
@@ -484,10 +562,23 @@ namespace MisoLargeLoadStream
                 foreach (ColumnDefinition column in s_columns)
                 {
                     string value = column.Get(row) ?? string.Empty;
+                    bool follows = column.FollowStyle is not null && rowIndex != firstDeviceRow && !conflicts.Contains($"{row.SourceDevice}\0{column.Name}");
+                    bool isNumber = decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal number);
+
+                    // Editable follow formula is unlocked, so typing a value over it overrides device's first row for that row only
+                    bool editableFollows = column.GetFollows is not null && rowIndex != firstDeviceRow && column.GetFollows(row) &&
+                        string.Equals(value, column.Get(rows[(int)(firstDeviceRow - FirstDataRow)]) ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+                    string followFormula = $"IF({column.Letter}{firstDeviceRow}=\"\",\"\",{column.Letter}{firstDeviceRow})";
+                    string cachedValue = isNumber && column.Numeric ? number.ToString(CultureInfo.InvariantCulture) : value;
 
                     if (column.Formula is not null)
                         dataRow.Append(FormulaCell(column.Letter, rowIndex, column.Formula(rowIndex), value, column.DataStyle));
-                    else if (column.Numeric && decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal number))
+                    else if (follows)
+                        dataRow.Append(FormulaCell(column.Letter, rowIndex, followFormula, cachedValue, column.FollowStyle.Value, isNumber && column.Numeric));
+                    else if (editableFollows)
+                        dataRow.Append(FormulaCell(column.Letter, rowIndex, followFormula, cachedValue, column.DataStyle, isNumber && column.Numeric));
+                    else if (column.Numeric && isNumber)
                         dataRow.Append(NumberCell(column.Letter, rowIndex, number, column.DataStyle));
                     else
                         dataRow.Append(TextCell(column.Letter, rowIndex, value, column.DataStyle));
@@ -538,6 +629,7 @@ namespace MisoLargeLoadStream
             (string column, string formula)[] rules =
             [
                 ("D", $"AND($C{r}=\"Y\",{wholeNumber($"D{r}", 1, ushort.MaxValue)})"),
+                ("E", $"AND($C{r}=\"Y\",{fixedText($"E{r}", MisoNaming.ControlAreaLength)})"),
                 ("F", $"AND($C{r}=\"Y\",{fixedText($"F{r}", MisoNaming.EmsStationLength)})"),
                 ("G", $"AND($C{r}=\"Y\",{wholeNumber($"G{r}", 1, 99)})"),
                 ("H", $"AND($C{r}=\"Y\",LEN(H{r})<>{MisoNaming.NameLength})"),
@@ -546,6 +638,16 @@ namespace MisoLargeLoadStream
                 ("K", $"AND($C{r}=\"Y\",{fixedText($"K{r}", MisoNaming.EmsDeviceLength)})"),
                 ("L", $"AND($C{r}=\"Y\",{wholeNumber($"L{r}", 1, 9)})"),
                 ("N", $"AND($C{r}=\"Y\",LEN(N{r})<>{MisoNaming.NameLength})")
+            ];
+
+            // Device level values must match on all rows of a device - normally guaranteed by follow formulas, but a device whose
+            // rows already disagree is written without them, and protection can be removed
+            string differs(string column) => $"COUNTIFS($A${r}:$A${lastRow},$A{r},{column}${r}:{column}${lastRow},\"<>\"&{column}{r})>0";
+
+            rules =
+            [
+                .. rules,
+                .. s_columns.Where(column => column.FollowStyle is not null).Select(column => (column.Letter, differs(column.Letter)))
             ];
 
             foreach ((string column, string formula) in rules)
@@ -570,17 +672,20 @@ namespace MisoLargeLoadStream
             DataValidation[] validations =
             [
                 list("C", "Y,N", "Include", "Y to include this measurement in the MISO output stream, N to exclude it."),
-                whole("D", 1, ushort.MaxValue, "MISO ID code", "MISO assigned PMU ID code, 1 to 65535. Use the same value on all rows of a device."),
-                text("F", MisoNaming.EmsStationLength, "EMS station name", $"MISO EMS model station name: exactly {MisoNaming.EmsStationLength} characters, A-Z, 0-9 and _ only, no spaces. Pad unused characters with _."),
-                whole("G", 1, 99, "Device ID", "PMU device ID within the station, 1 to 99 (shown as 01 to 99). Use the same value on all rows of a device."),
+                whole("D", 1, ushort.MaxValue, "MISO ID code", $"MISO assigned PMU ID code, 1 to 65535. {FollowPrompt}"),
+                text("E", MisoNaming.ControlAreaLength, "Control area", $"MISO EMS model control area: exactly {MisoNaming.ControlAreaLength} characters, A-Z, 0-9 and _ only, no spaces, e.g., EES_. {FollowPrompt}"),
+                text("F", MisoNaming.EmsStationLength, "EMS station name", $"MISO EMS model station name: exactly {MisoNaming.EmsStationLength} characters, A-Z, 0-9 and _ only, no spaces. Pad unused characters with _. {FollowPrompt}"),
+                whole("G", 1, 99, "Device ID", $"PMU device ID within the station, 1 to 99 (shown as 01 to 99). {FollowPrompt}"),
                 list("I", string.Join(",", $"{MisoNaming.PhasorLocations}{MisoNaming.AnalogLocation}".ToCharArray()), "Location", "B bus side incl. loads, L line, T transformer, G generator, R reactor, C capacitor, S SVC; A for frequency and ROCOF rows."),
-                whole("J", 1, 999, "Nominal kV", "Nominal voltage at the measurement location in kV, rounded to a whole number, 1 to 999 (shown as 001 to 999)."),
+                whole("J", 1, 999, "Nominal kV", "Nominal voltage at the measurement location in kV, rounded to a whole number, 1 to 999 (shown as 001 to 999). Blank rows follow the first row of the device; type a value on a row to override it."),
                 text("K", MisoNaming.EmsDeviceLength, "EMS device name", $"MISO EMS model device name: exactly {MisoNaming.EmsDeviceLength} characters, A-Z, 0-9 and _ only, no spaces. Pad with _. Use {MisoNaming.FrequencyDeviceName} for frequency and ROCOF."),
                 whole("L", 1, 9, "Device sequence", "Distinguishes multiple devices of the same type at a location: 1 = first device, 2 = second device, etc.")
             ];
 
             return new DataValidations(validations) { Count = (uint)validations.Length };
         }
+
+        private const string FollowPrompt = "Edit on the first row of a device - its other rows follow.";
 
         private static DataValidation Validation(string column, uint lastRow, DataValidationValues type, DataValidationOperatorValues? operation, string formula1, string formula2, string title, string prompt)
         {
@@ -625,18 +730,19 @@ namespace MisoLargeLoadStream
                 (Style.Text, "• Yellow headers: columns you edit (unlocked)."),
                 (Style.Text, "• Gray headers: tool maintained columns (locked)."),
                 (Style.Text, "• Blue headers: computed full 16-character names (locked formulas, for review)."),
-                (Style.Text, "• Red cells: value does not meet MISO naming requirements for an included row."),
+                (Style.Text, "• MisoIDCode, StnControlArea, StnEmsStation and StnDeviceID are the same for every row of a device: edit them on the device's first row, and its other rows (light blue, locked) follow."),
+                (Style.Text, "• Red cells: value does not meet MISO naming requirements for an included row, or differs between rows of the same device."),
                 (Style.Text, "• The sheet is protected without a password only to prevent accidental edits: Review > Unprotect Sheet removes it."),
                 (Style.Text, ""),
                 (Style.Heading, "PMU station name (BPM-033 8.9.1) - 16 characters"),
-                (Style.Text, $"• Characters 1-4, StnControlArea: MISO EMS model control area, set by the MisoControlArea setting in MisoLargeLoadStream.exe.config (default {MisoNaming.DefaultControlArea})."),
+                (Style.Text, $"• Characters 1-4, StnControlArea: MISO EMS model control area, exactly {MisoNaming.ControlAreaLength} characters (A-Z, 0-9, _). New devices default to the MisoControlArea setting in MisoLargeLoadStream.exe.config (default {MisoNaming.DefaultControlArea}); change it for a device in a different MISO control area, e.g., EES_."),
                 (Style.Text, $"• Characters 5-14, StnEmsStation: MISO EMS model station name, exactly {MisoNaming.EmsStationLength} characters (A-Z, 0-9, _), unused characters padded with _."),
                 (Style.Text, "• Characters 15-16, StnDeviceID: uniquely identifies each PMU at the station, e.g., PMU 1 = 01, PMU 2 = 02."),
                 (Style.Text, "• Example: MISO + LLSUB01___ + 01 = MISOLLSUB01___01"),
                 (Style.Text, ""),
                 (Style.Heading, "PMU signal name (BPM-033 8.9.2) - 16 characters"),
                 (Style.Text, $"• Character 1, SigLocation: B bus side including loads, L line, T transformer, G generator, R reactor, C capacitor, S static VAR compensator; {MisoNaming.AnalogLocation} non-phasor analog (frequency, ROCOF)."),
-                (Style.Text, "• Characters 2-4, SigNominalKV: nominal voltage at the measurement location, right justified, e.g., 069, 161, 345; round decimals, e.g., 13.8 kV = 014."),
+                (Style.Text, "• Characters 2-4, SigNominalKV: nominal voltage at the measurement location, right justified, e.g., 069, 161, 345; round decimals, e.g., 13.8 kV = 014. Rows left blank follow the device's first row, so entering it there fills the device; type a different value on any row where it differs."),
                 (Style.Text, $"• Characters 5-13, SigEmsDevice: MISO EMS model device name, exactly {MisoNaming.EmsDeviceLength} characters (A-Z, 0-9, _), unused characters padded with _; {MisoNaming.FrequencyDeviceName} for frequency and ROCOF."),
                 (Style.Text, "• Character 14, SigSequence: distinguishes multiple devices of the same type at a location, 1 = first device, 2 = second device, etc."),
                 (Style.Text, $"• Characters 15-16, SigType (from source): VA, VB, VC, V1 voltage phasors; IA, IB, IC, I1 current phasors; {MisoNaming.FrequencyType} frequency; {MisoNaming.RocofType} ROCOF."),
@@ -686,10 +792,10 @@ namespace MisoLargeLoadStream
             StyleIndex = style
         };
 
-        private static Cell FormulaCell(string column, uint row, string formula, string cachedValue, uint style) => new(new CellFormula(formula), new CellValue(cachedValue))
+        private static Cell FormulaCell(string column, uint row, string formula, string cachedValue, uint style, bool numeric = false) => new(new CellFormula(formula), new CellValue(cachedValue))
         {
             CellReference = $"{column}{row}",
-            DataType = CellValues.String,
+            DataType = numeric ? CellValues.Number : CellValues.String,
             StyleIndex = style
         };
 
@@ -786,7 +892,10 @@ namespace MisoLargeLoadStream
                 format(0, 0, 1, false),                                                                             // DataUserText
                 format(5, 0, 0),                                                                                    // Title
                 format(0, 0, 0, wrap: true, vertical: VerticalAlignmentValues.Top),                                 // Text
-                format(1, 0, 0)                                                                                     // Heading
+                format(1, 0, 0),                                                                                    // Heading
+                format(0, 5, 1, horizontal: HorizontalAlignmentValues.Center),                                      // DataFollowCenter
+                format(4, 5, 1),                                                                                    // DataFollowMono
+                format(4, 5, 1, numberFormatId: 164, horizontal: HorizontalAlignmentValues.Center)                  // DataFollowNumber2
             ];
 
             // Differential format 0: invalid value highlight for conditional formatting

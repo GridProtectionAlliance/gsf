@@ -84,7 +84,7 @@ namespace MisoLargeLoadStream
         /// <param name="groupDevices">Devices currently selected in MISO device group.</param>
         /// <param name="phasors">Phasors for selected devices, keyed by device ID.</param>
         /// <param name="signalTypes">Measurement signal type acronyms for selected devices, keyed by device ID.</param>
-        /// <param name="controlArea">Configured MISO control area, i.e., station name characters 1-4.</param>
+        /// <param name="controlArea">Configured default MISO control area, i.e., station name characters 1-4, for devices without one.</param>
         public static MisoConfiguration Merge(List<MisoConfigRow> existingRows, IReadOnlyCollection<Device> groupDevices, ILookup<int, Phasor> phasors, ILookup<int, string> signalTypes, string controlArea)
         {
             MisoConfiguration configuration = new([]);
@@ -158,12 +158,6 @@ namespace MisoLargeLoadStream
                     changes.Add($"Defaulted Include to {(row.Include ? "Y" : "N")} for {row.Description}");
                 }
 
-                if (!s_comparer.Equals(row.StnControlArea, controlArea))
-                {
-                    changes.Add($"Set StnControlArea to \"{controlArea}\" for {row.Description}");
-                    row.StnControlArea = controlArea;
-                }
-
                 if (!s_comparer.Equals(originalStatus, row.Status))
                     changes.Add($"Status changed to \"{row.Status}\" for {row.Description}");
 
@@ -184,7 +178,7 @@ namespace MisoLargeLoadStream
                         continue;
 
                     bool exists = HasFrequencyMeasurement(signalTypes, device, key);
-                    rows.Add(NewRow(device, key, MisoNaming.GetFrequencyTypeCode(key), true, exists ? RowStatus.Active : RowStatus.SourceMissing, controlArea));
+                    rows.Add(NewRow(device, key, MisoNaming.GetFrequencyTypeCode(key), true, exists ? RowStatus.Active : RowStatus.SourceMissing));
                     changes.Add($"Added row for {acronym} / {key}");
                 }
 
@@ -196,7 +190,7 @@ namespace MisoLargeLoadStream
                         continue;
 
                     string type = MisoNaming.GetTypeCode(phasor);
-                    MisoConfigRow row = NewRow(device, label, type, MisoNaming.IsRequiredType(type), RowStatus.Active, controlArea);
+                    MisoConfigRow row = NewRow(device, label, type, MisoNaming.IsRequiredType(type), RowStatus.Active);
                     row.Phasor = phasor;
 
                     rows.Add(row);
@@ -204,19 +198,19 @@ namespace MisoLargeLoadStream
                 }
             }
 
-            configuration.AssignProxyValues(phasors);
+            configuration.AssignProxyValues(phasors, controlArea);
             configuration.SortRows();
 
             return configuration;
         }
 
-        private static MisoConfigRow NewRow(Device device, string sourceKey, string type, bool include, string status, string controlArea) => new()
+        private static MisoConfigRow NewRow(Device device, string sourceKey, string type, bool include, string status) => new()
         {
             SourceDevice = device.Acronym.Trim(),
             SourcePhasor = sourceKey,
             Include = include,
             MisoIDCode = string.Empty,
-            StnControlArea = controlArea,
+            StnControlArea = string.Empty,
             StnEmsStation = string.Empty,
             StnDeviceID = string.Empty,
             SigLocation = string.Empty,
@@ -242,11 +236,11 @@ namespace MisoLargeLoadStream
             row.StnDeviceID = (row.StnDeviceID ?? string.Empty).Trim();
             row.SigNominalKV = (row.SigNominalKV ?? string.Empty).Trim();
             row.SigSequence = (row.SigSequence ?? string.Empty).Trim();
-            row.StnControlArea = (row.StnControlArea ?? string.Empty).Trim();
             row.Notes ??= string.Empty;
 
             List<string> upperCased = [];
 
+            row.StnControlArea = ToUpper(row.StnControlArea, nameof(MisoConfigRow.StnControlArea), upperCased);
             row.StnEmsStation = ToUpper(row.StnEmsStation, nameof(MisoConfigRow.StnEmsStation), upperCased);
             row.SigLocation = ToUpper(row.SigLocation, nameof(MisoConfigRow.SigLocation), upperCased);
             row.SigEmsDevice = ToUpper(row.SigEmsDevice, nameof(MisoConfigRow.SigEmsDevice), upperCased);
@@ -267,8 +261,8 @@ namespace MisoLargeLoadStream
             return upper;
         }
 
-        // Assigns proxy values to any blank MISO fields of active rows
-        private void AssignProxyValues(ILookup<int, Phasor> phasors)
+        // Assigns proxy values to any blank MISO fields of active rows, and the configured default control area where none is defined
+        private void AssignProxyValues(ILookup<int, Phasor> phasors, string defaultControlArea)
         {
             HashSet<string> usedStations = new(Rows.Where(row => !string.IsNullOrEmpty(row.StnEmsStation) && !string.IsNullOrEmpty(row.StnDeviceID)).Select(StationKey), s_comparer);
             HashSet<string> usedIDCodes = new(Rows.Select(row => row.MisoIDCode).Where(code => !string.IsNullOrEmpty(code)), s_comparer);
@@ -294,6 +288,8 @@ namespace MisoLargeLoadStream
                     usedIDCodes.Add(idCode);
                 }
 
+                // Control area defaults to configured value, but can be changed per device, e.g., for a device in a different MISO control area
+                string controlArea = allDeviceRows.Select(row => row.StnControlArea).FirstOrDefault(area => !string.IsNullOrEmpty(area)) ?? defaultControlArea;
                 string emsStation = allDeviceRows.Select(row => row.StnEmsStation).FirstOrDefault(name => !string.IsNullOrEmpty(name)) ?? MisoNaming.ProxyEmsStation(device.Acronym);
                 string deviceID = allDeviceRows.Select(row => row.StnDeviceID).FirstOrDefault(id => !string.IsNullOrEmpty(id));
 
@@ -304,7 +300,7 @@ namespace MisoLargeLoadStream
                     {
                         deviceID = id.ToString("00");
 
-                        if (usedStations.Add($"{emsStation}|{deviceID}"))
+                        if (usedStations.Add($"{controlArea}|{emsStation}|{deviceID}"))
                             break;
                     }
                 }
@@ -312,10 +308,22 @@ namespace MisoLargeLoadStream
                 // Nominal voltage for proxy names is phasor base kV, or largest base kV defined for device
                 int deviceBaseKV = phasors[device.ID].Select(phasor => phasor.BaseKV).DefaultIfEmpty(0).Max();
                 HashSet<string> usedSignalNames = new(deviceRows.Where(row => IsSignalComplete(row)).Select(MisoNaming.FormatSignalName), s_comparer);
+                string firstNominalKV = null;
+                bool firstRow = true;
 
+                // Rows are visited in workbook order, so first row here is device's first row in workbook
                 foreach (MisoConfigRow row in deviceRows.OrderBy(row => MisoNaming.GetTypeSortOrder(row.SigType)).ThenBy(row => row.Phasor?.SourceIndex ?? 0))
                 {
                     List<string> proxies = [];
+
+                    if (string.IsNullOrEmpty(row.StnControlArea))
+                    {
+                        row.StnControlArea = controlArea;
+
+                        // Brand-new rows are already covered by "Added row" change message
+                        if (row.LineNumber > 0)
+                            Changes.Add($"Defaulted StnControlArea to \"{controlArea}\" for {row.Description}");
+                    }
 
                     row.MisoIDCode = AssignIfBlank(row.MisoIDCode, idCode, nameof(MisoConfigRow.MisoIDCode), proxies);
                     row.StnEmsStation = AssignIfBlank(row.StnEmsStation, emsStation, nameof(MisoConfigRow.StnEmsStation), proxies);
@@ -326,9 +334,41 @@ namespace MisoLargeLoadStream
                     row.SigLocation = AssignIfBlank(row.SigLocation, row.IsFrequencyRow ? MisoNaming.AnalogLocation : MisoNaming.DefaultLocation, nameof(MisoConfigRow.SigLocation), proxies);
                     row.SigEmsDevice = AssignIfBlank(row.SigEmsDevice, row.IsFrequencyRow ? MisoNaming.FrequencyDeviceName : MisoNaming.ProxyEmsDevice(device.Acronym), nameof(MisoConfigRow.SigEmsDevice), proxies);
 
-                    // Nominal voltage is left blank when unknown so validation asks for it, rather than proxying an invalid 000
-                    if (baseKV > 0)
-                        row.SigNominalKV = AssignIfBlank(row.SigNominalKV, baseKV.ToString(), nameof(MisoConfigRow.SigNominalKV), proxies);
+                    // Nominal voltage is left blank when unknown so validation asks for it, rather than proxying an invalid 000. Blank
+                    // nominal voltage on other rows follows device's first row, since it is usually the same for all device measurements,
+                    // but it can differ per row: a value entered on a row is kept, and only blank rows are filled
+                    if (firstRow)
+                    {
+                        firstRow = false;
+                        row.SigNominalKVFollows = false;
+
+                        if (baseKV > 0)
+                            row.SigNominalKV = AssignIfBlank(row.SigNominalKV, baseKV.ToString(), nameof(MisoConfigRow.SigNominalKV), proxies);
+
+                        firstNominalKV = row.SigNominalKV;
+                    }
+                    else if (string.IsNullOrEmpty(row.SigNominalKV))
+                    {
+                        if (row.Phasor?.BaseKV > 0 && row.Phasor.BaseKV.ToString() != firstNominalKV)
+                        {
+                            // Phasor specific base kV that differs from device's first row is a better proxy
+                            row.SigNominalKVFollows = false;
+                            row.SigNominalKV = AssignIfBlank(row.SigNominalKV, row.Phasor.BaseKV.ToString(), nameof(MisoConfigRow.SigNominalKV), proxies);
+                        }
+                        else
+                        {
+                            // Follows device's first row in workbook, even while it is blank, so entering it there fills this row
+                            row.SigNominalKVFollows = true;
+
+                            if (!string.IsNullOrEmpty(firstNominalKV))
+                            {
+                                row.SigNominalKV = firstNominalKV;
+
+                                if (row.LineNumber > 0)
+                                    Changes.Add($"Filled blank SigNominalKV with {firstNominalKV} from device's first row for {row.Description}");
+                            }
+                        }
+                    }
 
                     if (string.IsNullOrEmpty(row.SigSequence))
                     {
@@ -354,7 +394,7 @@ namespace MisoLargeLoadStream
             }
         }
 
-        private static string StationKey(MisoConfigRow row) => $"{row.StnEmsStation}|{MisoNaming.FormatNumber(row.StnDeviceID, "00")}";
+        private static string StationKey(MisoConfigRow row) => $"{row.StnControlArea}|{row.StnEmsStation}|{MisoNaming.FormatNumber(row.StnDeviceID, "00")}";
 
         private static bool IsSignalComplete(MisoConfigRow row) =>
             !string.IsNullOrEmpty(row.SigLocation) && !string.IsNullOrEmpty(row.SigNominalKV) && !string.IsNullOrEmpty(row.SigEmsDevice) && !string.IsNullOrEmpty(row.SigSequence);
@@ -426,6 +466,7 @@ namespace MisoLargeLoadStream
                 foreach ((string column, Func<MisoConfigRow, string> selector) in new (string, Func<MisoConfigRow, string>)[]
                 {
                     (nameof(MisoConfigRow.MisoIDCode), row => row.MisoIDCode),
+                    (nameof(MisoConfigRow.StnControlArea), row => row.StnControlArea),
                     (nameof(MisoConfigRow.StnEmsStation), row => row.StnEmsStation),
                     (nameof(MisoConfigRow.StnDeviceID), row => MisoNaming.FormatNumber(row.StnDeviceID, "00"))
                 })
@@ -436,11 +477,15 @@ namespace MisoLargeLoadStream
                         Errors.Add($"Device \"{sourceDevice}\": rows define different {column} values ({string.Join(", ", values.Select(value => $"\"{value}\""))}) - all rows for a device must use the same value.");
                 }
 
-                // Station name: control area (from configuration, validated at start-up) + EMS station + device ID
+                // Station name: control area + EMS station + device ID
                 MisoConfigRow first = rows[0];
+                string controlAreaError = MisoNaming.CheckTextPart(first.StnControlArea, MisoNaming.ControlAreaLength, nameof(MisoConfigRow.StnControlArea));
                 string stationError = MisoNaming.CheckTextPart(first.StnEmsStation, MisoNaming.EmsStationLength, nameof(MisoConfigRow.StnEmsStation));
                 string deviceIDError = MisoNaming.CheckNumberPart(first.StnDeviceID, 1, 99, nameof(MisoConfigRow.StnDeviceID), out int deviceID);
                 string stationName = null;
+
+                if (controlAreaError is not null)
+                    Errors.Add($"{devicePrefix}: {controlAreaError}");
 
                 if (stationError is not null)
                     Errors.Add($"{devicePrefix}: {stationError}");
@@ -448,12 +493,12 @@ namespace MisoLargeLoadStream
                 if (deviceIDError is not null)
                     Errors.Add($"{devicePrefix}: {deviceIDError}");
 
-                if (stationError is null && deviceIDError is null)
+                if (controlAreaError is null && stationError is null && deviceIDError is null)
                 {
                     stationName = $"{first.StnControlArea}{first.StnEmsStation}{deviceID:00}";
 
                     if (stationNames.TryGetValue(stationName, out string otherDevice))
-                        Errors.Add($"{devicePrefix}: MISO station name \"{stationName}\" is already used by device \"{otherDevice}\" - use a different StnDeviceID or StnEmsStation.");
+                        Errors.Add($"{devicePrefix}: MISO station name \"{stationName}\" is already used by device \"{otherDevice}\" - use a different StnDeviceID, StnEmsStation or StnControlArea.");
                     else
                         stationNames[stationName] = sourceDevice;
                 }

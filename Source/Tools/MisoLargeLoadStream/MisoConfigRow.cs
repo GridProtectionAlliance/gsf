@@ -100,6 +100,12 @@ namespace MisoLargeLoadStream
         /// <summary>Flag that determines if Include value was defined in file (not persisted).</summary>
         public bool IncludeDefined { get; set; } = true;
 
+        /// <summary>
+        /// Flag that determines if <see cref="SigNominalKV"/> follows the device's first row (not persisted as a value: workbook
+        /// writes an editable formula, so a value typed over it overrides the device's first row).
+        /// </summary>
+        public bool SigNominalKVFollows { get; set; }
+
         /// <summary>Row number in the file this row was read from, if any.</summary>
         public int LineNumber { get; set; }
 

@@ -135,7 +135,7 @@ namespace MisoLargeLoadStream
             if (!publish)
             {
                 WriteLine($"MISO workbook:        {configFileName}");
-                WriteLine($"MISO control area:    {controlArea}");
+                WriteLine($"Default control area: {controlArea}");
                 WriteLine($"Device group:         {groupName}");
             }
 
@@ -173,10 +173,11 @@ namespace MisoLargeLoadStream
             // Merge device group selection into MISO configuration, importing CSV from earlier tool versions when there is no workbook yet
             bool workbookExists = File.Exists(configFileName);
             List<MisoConfigRow> existingRows;
+            bool layoutCurrent = false;
 
             if (workbookExists)
             {
-                existingRows = MisoWorkbook.Read(configFileName);
+                existingRows = MisoWorkbook.Read(configFileName, out layoutCurrent);
             }
             else
             {
@@ -201,12 +202,20 @@ namespace MisoLargeLoadStream
 
             WriteLine();
 
-            if (configuration.IsModified || !workbookExists)
+            if (configuration.IsModified || !workbookExists || !layoutCurrent)
             {
-                WriteLine($"MISO workbook changes ({configuration.Changes.Count:N0}):");
+                if (configuration.IsModified || !workbookExists)
+                {
+                    WriteLine($"MISO workbook changes ({configuration.Changes.Count:N0}):");
 
-                foreach (string change in configuration.Changes)
-                    WriteLine($"    {change}");
+                    foreach (string change in configuration.Changes)
+                        WriteLine($"    {change}");
+                }
+
+                // Workbooks from earlier tool versions, or with device rows no longer following each device's first row, are rewritten
+                // so columns, protection, validation and formulas match this version
+                if (workbookExists && !layoutCurrent)
+                    WriteLine("MISO workbook layout is out of date - updating layout, values are kept.");
 
                 if (!dryRun)
                 {
@@ -425,8 +434,8 @@ namespace MisoLargeLoadStream
             WriteLine("    -dryrun    Report changes without writing workbook or database");
             WriteLine("    -pause     Wait for a key press before exiting (automatic when run without arguments)");
             WriteLine();
-            WriteLine($"Station name characters 1-4 come from the \"{ControlAreaSetting}\" setting in MisoLargeLoadStream.exe.config,");
-            WriteLine($"defaulting to {MisoNaming.DefaultControlArea}.");
+            WriteLine($"Station name characters 1-4 (StnControlArea) default to the \"{ControlAreaSetting}\" setting in MisoLargeLoadStream.exe.config,");
+            WriteLine($"itself defaulting to {MisoNaming.DefaultControlArea}; change StnControlArea in the workbook for a device in a different control area.");
         }
 
         private static void WriteLine(string message = "", ConsoleColor? color = null)
