@@ -2776,6 +2776,17 @@ namespace GSF.TimeSeries.Transport
             }
         }
 
+        // Subscription times are invariant on the wire, but older clients may send decimal commas.
+        // The adapter base classes parse these settings using the publisher's current culture.
+        private static void NormalizeSubscriptionTimes(Dictionary<string, string> settings)
+        {
+            foreach (string key in new[] { "lagTime", "leadTime" })
+            {
+                if (settings.TryGetValue(key, out string setting) && double.TryParse(setting.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
+                    settings[key] = seconds.ToString(CultureInfo.CurrentCulture);
+            }
+        }
+
         // Handles subscribe request
         private void HandleSubscribeRequest(ClientConnection connection, byte[] buffer, int startIndex, int length)
         {
@@ -2871,6 +2882,7 @@ namespace GSF.TimeSeries.Transport
 
                             // Update client subscription properties
                             subscription.ConnectionString = connectionString;
+                            NormalizeSubscriptionTimes(subscription.Settings);
                             subscription.DataSource = DataSource;
 
                             // Pass subscriber assembly information to connection, if defined

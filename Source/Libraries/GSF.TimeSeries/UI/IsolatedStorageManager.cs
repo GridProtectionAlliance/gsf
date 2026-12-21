@@ -70,7 +70,7 @@ namespace GSF.TimeSeries.UI
             {
                 using IsolatedStorageFile userStore = IsolatedStorageFile.GetUserStoreForAssembly();
                 using StreamWriter writer = new(new IsolatedStorageFileStream(key, FileMode.Create, userStore));
-                writer.Write(value.ToString());
+                writer.Write(value is double number ? number.ToString(CultureInfo.InvariantCulture) : value.ToString());
                 writer.Flush();
             }
         }
@@ -97,7 +97,7 @@ namespace GSF.TimeSeries.UI
         /// <param name="value">Value read from the isolated storage.</param>
         /// <returns><c>true</c> if value was successfully read; otherwise, <c>false</c>.</returns>
         /// <remarks>
-        /// Values may have been stored using either the invariant culture or the current culture. Thousands separators
+        /// Older settings may use a decimal comma even after the regional format changes. Thousands separators
         /// are not allowed since these could be confused with a decimal separator from another culture, e.g., reading
         /// "7.5" as "75" where period is the thousands separator.
         /// </remarks>
@@ -105,7 +105,7 @@ namespace GSF.TimeSeries.UI
         {
             string setting = ReadFromIsolatedStorage(key).ToString();
 
-            return double.TryParse(setting, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+            return double.TryParse(setting.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
                    double.TryParse(setting, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
         }
 
