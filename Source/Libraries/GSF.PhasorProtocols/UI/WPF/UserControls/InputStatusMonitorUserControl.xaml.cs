@@ -891,7 +891,9 @@ namespace GSF.PhasorProtocols.UI.UserControls
             if (!double.TryParse(TextBoxLagTime.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double lagTime) ||
                 !double.TryParse(TextBoxLeadTime.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double leadTime) ||
                 !double.TryParse(TextBoxFrequencyRangeMin.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double frequencyMin) ||
-                !double.TryParse(TextBoxFrequencyRangeMax.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double frequencyMax))
+                !double.TryParse(TextBoxFrequencyRangeMax.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double frequencyMax) ||
+                double.IsNaN(frequencyMin) || double.IsInfinity(frequencyMin) ||
+                double.IsNaN(frequencyMax) || double.IsInfinity(frequencyMax))
             {
                 MessageBox.Show("Enter valid numbers for lag time, lead time and the frequency range.", "Invalid Settings", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
