@@ -656,12 +656,12 @@ namespace GSF.TimeSeries.Adapters
             if (!settings.TryGetValue(nameof(LagTime), out setting))
                 throw new ArgumentException(string.Format(errorMessage, nameof(LagTime)));
 
-            base.LagTime = double.Parse(setting);
+            base.LagTime = AdapterBase.ParseSeconds(setting);
 
             if (!settings.TryGetValue(nameof(LeadTime), out setting))
                 throw new ArgumentException(string.Format(errorMessage, nameof(LeadTime)));
 
-            base.LeadTime = double.Parse(setting);
+            base.LeadTime = AdapterBase.ParseSeconds(setting);
 
             // Load optional parameters
             if (settings.TryGetValue(nameof(UsePrecisionTimer), out setting))

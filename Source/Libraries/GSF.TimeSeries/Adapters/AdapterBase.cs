@@ -898,6 +898,10 @@ namespace GSF.TimeSeries.Adapters
 
         // Static Methods
 
+        // Parses a time setting, in seconds, that may be invariant or use a decimal comma regardless of current culture
+        internal static double ParseSeconds(string setting) =>
+            double.TryParse(setting.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds) ? seconds : double.Parse(setting);
+
         /// <summary>
         /// Gets status message with common time-series messaging prefix for given <see cref="MessageLevel"/>.
         /// </summary>
