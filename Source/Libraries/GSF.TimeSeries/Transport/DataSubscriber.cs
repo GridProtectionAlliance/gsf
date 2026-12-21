@@ -1940,7 +1940,7 @@ namespace GSF.TimeSeries.Transport
             AssemblyInfo assemblyInfo = new(typeof(DataSubscriber).Assembly);
 
             connectionString.Append($"trackLatestMeasurements={info.Throttled};");
-            connectionString.Append($"publishInterval={info.PublishInterval};");
+            connectionString.Append($"publishInterval={info.PublishInterval.ToString(CultureInfo.InvariantCulture)};");
             connectionString.Append($"includeTime={info.IncludeTime};");
             connectionString.Append($"lagTime={info.LagTime.ToString(CultureInfo.InvariantCulture)};");
             connectionString.Append($"leadTime={info.LeadTime.ToString(CultureInfo.InvariantCulture)};");

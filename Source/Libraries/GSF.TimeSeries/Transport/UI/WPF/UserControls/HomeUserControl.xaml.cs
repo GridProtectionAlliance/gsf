@@ -569,17 +569,22 @@ public partial class HomeUserControl
 
     private void TimeReasonability_PreviewTextInput(object sender, TextCompositionEventArgs e)
     {
-        Regex regex = new($"[^0-9{Regex.Escape(NumberFormatInfo.CurrentInfo.NumberDecimalSeparator)}]+");
+        Regex regex = new($"[^0-9.{Regex.Escape(NumberFormatInfo.CurrentInfo.NumberDecimalSeparator)}]+");
         e.Handled = regex.IsMatch(e.Text);
 
         if (!e.Handled)
             RecommendedValues.Visibility = Visibility.Collapsed;
     }
 
+    private static bool TryParseTime(string text, out double seconds) =>
+        (double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out seconds) ||
+         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds)) &&
+        !double.IsNaN(seconds) && !double.IsInfinity(seconds);
+
     // Show time reasonability large value warning when either lag time or lead time value is greater than 10 seconds
     private void TimeReasonability_TextChanged(object sender, TextChangedEventArgs e) => LargeValueWarning.Visibility = 
-        double.TryParse(LagTime.Text, out double lagTime) && lagTime > 10.0D || 
-        double.TryParse(LeadTime.Text, out double leadTime) && leadTime > 10.0D ?
+        TryParseTime(LagTime.Text, out double lagTime) && lagTime > 10.0D ||
+        TryParseTime(LeadTime.Text, out double leadTime) && leadTime > 10.0D ?
             Visibility.Visible : Visibility.Collapsed;
 
     private void LocalTimeLabel_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -647,8 +652,8 @@ public partial class HomeUserControl
         double lagTime = Math.Ceiling(timeDeviation * 1.2D);
         double leadTime = Math.Ceiling(lagTime * 1.2D);
 
-        LagTime.Text = lagTime.ToString("N2");
-        LeadTime.Text = leadTime.ToString("N2");
+        LagTime.Text = lagTime.ToString("0.00");
+        LeadTime.Text = leadTime.ToString("0.00");
         RecommendedValues.Visibility = Visibility.Visible;
 
         TimeReasonabilityGroupBox.Header = "Change Server Time Reasonability Parameters";
@@ -717,7 +722,7 @@ public partial class HomeUserControl
 
     private void ButtonApply_OnClick(object sender, RoutedEventArgs e)
     {
-        if (!double.TryParse(LagTime.Text, out double lagTime) || !double.TryParse(LeadTime.Text, out double leadTime))
+        if (!TryParseTime(LagTime.Text, out double lagTime) || !TryParseTime(LeadTime.Text, out double leadTime))
         {
             MessageBox.Show($"Failed to parse lag time \"{LagTime.Text}\" and/or lead time \"{LeadTime.Text}\" as a floating point value", "Time Reasonability Parse Failure", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
