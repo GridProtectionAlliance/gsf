@@ -24,6 +24,7 @@
 //******************************************************************************************************
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.IsolatedStorage;
 using System.Text;
@@ -87,6 +88,25 @@ namespace GSF.TimeSeries.UI
                 using StreamReader reader = new(new IsolatedStorageFileStream(key, FileMode.OpenOrCreate, userStore));
                 return reader.ReadToEnd();
             }
+        }
+
+        /// <summary>
+        /// Attempts to read a floating-point value from isolated storage.
+        /// </summary>
+        /// <param name="key">Name of the isolated storage to read from.</param>
+        /// <param name="value">Value read from the isolated storage.</param>
+        /// <returns><c>true</c> if value was successfully read; otherwise, <c>false</c>.</returns>
+        /// <remarks>
+        /// Values may have been stored using either the invariant culture or the current culture. Thousands separators
+        /// are not allowed since these could be confused with a decimal separator from another culture, e.g., reading
+        /// "7.5" as "75" where period is the thousands separator.
+        /// </remarks>
+        public static bool TryReadDoubleFromIsolatedStorage(string key, out double value)
+        {
+            string setting = ReadFromIsolatedStorage(key).ToString();
+
+            return double.TryParse(setting, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+                   double.TryParse(setting, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
         }
 
         /// <summary>

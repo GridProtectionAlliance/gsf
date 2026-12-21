@@ -378,10 +378,10 @@ namespace GSF.PhasorProtocols.UI.UserControls
             int.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("ChartRefreshInterval").ToString(), out m_chartRefreshInterval);
             int.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("StatisticsDataRefreshInterval").ToString(), out m_statisticsDataRefreshInterval);
             int.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("MeasurementsDataRefreshInterval").ToString(), out m_measurementsDataRefreshInterval);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("LagTime").ToString(), out m_lagTime);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("LeadTime").ToString(), out m_leadTime);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("FrequencyRangeMin").ToString(), out m_frequencyRangeMin);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("FrequencyRangeMax").ToString(), out m_frequencyRangeMax);
+            IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LagTime", out m_lagTime);
+            IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LeadTime", out m_leadTime);
+            IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("FrequencyRangeMin", out m_frequencyRangeMin);
+            IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("FrequencyRangeMax", out m_frequencyRangeMax);
             m_forceIPv4 = IsolatedStorageManager.ReadFromIsolatedStorage("ForceIPv4").ToString().ParseBoolean();
             m_displayXAxis = IsolatedStorageManager.ReadFromIsolatedStorage("DisplayXAxis").ToString().ParseBoolean();
             m_displayLegend = IsolatedStorageManager.ReadFromIsolatedStorage("DisplayLegend").ToString().ParseBoolean();

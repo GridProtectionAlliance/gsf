@@ -535,10 +535,9 @@ public partial class HomeUserControl
                         break;
                     case "FQ":
                     {
-                        double frequencyMin = Convert.ToDouble(IsolatedStorageManager.ReadFromIsolatedStorage("FrequencyRangeMin"));
-                        double frequencyMax = Convert.ToDouble(IsolatedStorageManager.ReadFromIsolatedStorage("FrequencyRangeMax"));
-
-                        ChartPlotterDynamic.Visible = DataRect.Create(0, Math.Min(frequencyMin, frequencyMax), m_numberOfPointsToPlot, Math.Max(frequencyMin, frequencyMax));
+                        if (IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("FrequencyRangeMin", out double frequencyMin) &&
+                            IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("FrequencyRangeMax", out double frequencyMax))
+                            ChartPlotterDynamic.Visible = DataRect.Create(0, Math.Min(frequencyMin, frequencyMax), m_numberOfPointsToPlot, Math.Max(frequencyMin, frequencyMax));
                         break;
                     }
                 }
@@ -570,7 +569,7 @@ public partial class HomeUserControl
 
     private void TimeReasonability_PreviewTextInput(object sender, TextCompositionEventArgs e)
     {
-        Regex regex = new("[^0-9.]+");
+        Regex regex = new($"[^0-9{Regex.Escape(NumberFormatInfo.CurrentInfo.NumberDecimalSeparator)}]+");
         e.Handled = regex.IsMatch(e.Text);
 
         if (!e.Handled)
@@ -588,8 +587,14 @@ public partial class HomeUserControl
         UseRemoteTime.IsChecked = Convert.ToString(IsolatedStorageManager.ReadFromIsolatedStorage("UseRemoteTime") ?? "false").ParseBoolean();
 
         // For manager UI, lead/lag time are greater than that defined for calculations and adapters by 1.5 seconds
-        CurrentLagTime.Text = $"{Convert.ToDouble(IsolatedStorageManager.ReadFromIsolatedStorage("LagTime") ?? $"{UITimeOffset}") - UITimeOffset:0.00}";
-        CurrentLeadTime.Text = $"{Convert.ToDouble(IsolatedStorageManager.ReadFromIsolatedStorage("LeadTime") ?? $"{UITimeOffset}") - UITimeOffset:0.00}";
+        if (!IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LagTime", out double currentLagTime))
+            currentLagTime = UITimeOffset;
+
+        if (!IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LeadTime", out double currentLeadTime))
+            currentLeadTime = UITimeOffset;
+
+        CurrentLagTime.Text = $"{currentLagTime - UITimeOffset:0.00}";
+        CurrentLeadTime.Text = $"{currentLeadTime - UITimeOffset:0.00}";
 
         double timeDeviation = m_lastLocalTimeDeviation;
 
