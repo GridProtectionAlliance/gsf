@@ -31,6 +31,7 @@ using GSF.TimeSeries.Adapters;
 using GSF.TimeSeries.Transport.TSSC;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -375,7 +376,10 @@ namespace GSF.TimeSeries.Transport
             // so that the base class does not overwrite our setting
             InputMeasurementKeys = inputMeasurementKeys;
 
-            if (!Settings.TryGetValue("publishInterval", out setting) || !double.TryParse(setting, out m_publishInterval))
+            // Publish interval is invariant on the wire, but older clients may send a decimal comma
+            if (!Settings.TryGetValue("publishInterval", out setting) ||
+                !double.TryParse(setting.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out m_publishInterval) &&
+                !double.TryParse(setting, out m_publishInterval))
                 m_publishInterval = -1;
 
             m_includeTime = !Settings.TryGetValue("includeTime", out setting) || setting.ParseBoolean();

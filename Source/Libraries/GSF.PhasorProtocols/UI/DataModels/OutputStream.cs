@@ -179,14 +179,10 @@ namespace GSF.PhasorProtocols.UI.DataModels
             try
             {
                 // Set default lead/lag time settings to those used by manager screens
-                object lagTimeValue = IsolatedStorageManager.ReadFromIsolatedStorage("LagTime");
-
-                if (lagTimeValue is not null && double.TryParse(lagTimeValue.ToString(), out double lagTime) && lagTime > 0.0D)
+                if (IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LagTime", out double lagTime) && lagTime > 0.0D)
                     m_lagTime = lagTime;
 
-                object leadTimeValue = IsolatedStorageManager.ReadFromIsolatedStorage("LeadTime");
-
-                if (leadTimeValue is not null && double.TryParse(leadTimeValue.ToString(), out double leadTime) && leadTime > 0.0D)
+                if (IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LeadTime", out double leadTime) && leadTime > 0.0D)
                     m_leadTime = leadTime;
 
                 // Set default use local clock as real-time and perform timestamp reasonability setting to that used by manager screens

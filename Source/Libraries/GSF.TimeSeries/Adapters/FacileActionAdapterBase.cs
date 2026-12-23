@@ -392,11 +392,11 @@ namespace GSF.TimeSeries.Adapters
             if (TrackLatestMeasurements)
             {
                 LatestMeasurements.LagTime = settings.TryGetValue(nameof(LagTime), out setting) ? 
-                    double.Parse(setting) : 
+                    ParseSeconds(setting) : 
                     DefaultLagTime;
                 
                 LatestMeasurements.LeadTime = settings.TryGetValue(nameof(LeadTime), out setting) ? 
-                    double.Parse(setting) : 
+                    ParseSeconds(setting) : 
                     DefaultLeadTime;
             }
 

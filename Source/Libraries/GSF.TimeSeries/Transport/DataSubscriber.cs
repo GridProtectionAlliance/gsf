@@ -1840,8 +1840,8 @@ namespace GSF.TimeSeries.Transport
             if (info.RemotelySynchronized)
             {
                 connectionString.Append($"framesPerSecond={info.FramesPerSecond};");
-                connectionString.Append($"lagTime={info.LagTime};");
-                connectionString.Append($"leadTime={info.LeadTime};");
+                connectionString.Append($"lagTime={info.LagTime.ToString(CultureInfo.InvariantCulture)};");
+                connectionString.Append($"leadTime={info.LeadTime.ToString(CultureInfo.InvariantCulture)};");
                 connectionString.Append("includeTime=false;");
                 connectionString.Append($"useLocalClockAsRealTime={info.UseLocalClockAsRealTime};");
                 connectionString.Append($"ignoreBadTimestamps={info.IgnoreBadTimestamps};");
@@ -1940,10 +1940,10 @@ namespace GSF.TimeSeries.Transport
             AssemblyInfo assemblyInfo = new(typeof(DataSubscriber).Assembly);
 
             connectionString.Append($"trackLatestMeasurements={info.Throttled};");
-            connectionString.Append($"publishInterval={info.PublishInterval};");
+            connectionString.Append($"publishInterval={info.PublishInterval.ToString(CultureInfo.InvariantCulture)};");
             connectionString.Append($"includeTime={info.IncludeTime};");
-            connectionString.Append($"lagTime={info.LagTime};");
-            connectionString.Append($"leadTime={info.LeadTime};");
+            connectionString.Append($"lagTime={info.LagTime.ToString(CultureInfo.InvariantCulture)};");
+            connectionString.Append($"leadTime={info.LeadTime.ToString(CultureInfo.InvariantCulture)};");
             connectionString.Append($"useLocalClockAsRealTime={info.UseLocalClockAsRealTime};");
             connectionString.Append($"processingInterval={info.ProcessingInterval};");
             connectionString.Append($"useMillisecondResolution={info.UseMillisecondResolution};");
@@ -2059,8 +2059,8 @@ namespace GSF.TimeSeries.Transport
             AssemblyInfo assemblyInfo = new(typeof(DataSubscriber).Assembly);
 
             connectionString.Append($"framesPerSecond={framesPerSecond}; ");
-            connectionString.Append($"lagTime={lagTime}; ");
-            connectionString.Append($"leadTime={leadTime}; ");
+            connectionString.Append($"lagTime={lagTime.ToString(CultureInfo.InvariantCulture)}; ");
+            connectionString.Append($"leadTime={leadTime.ToString(CultureInfo.InvariantCulture)}; ");
             connectionString.Append($"inputMeasurementKeys={{{filterExpression.ToNonNullString()}}}; ");
             connectionString.Append($"dataChannel={{{dataChannel.ToNonNullString()}}}; ");
             connectionString.Append("includeTime=false; ");
@@ -2306,8 +2306,8 @@ namespace GSF.TimeSeries.Transport
             connectionString.Append($"inputMeasurementKeys={{{filterExpression.ToNonNullString()}}}; ");
             connectionString.Append($"dataChannel={{{dataChannel.ToNonNullString()}}}; ");
             connectionString.Append($"includeTime={includeTime}; ");
-            connectionString.Append($"lagTime={lagTime}; ");
-            connectionString.Append($"leadTime={leadTime}; ");
+            connectionString.Append($"lagTime={lagTime.ToString(CultureInfo.InvariantCulture)}; ");
+            connectionString.Append($"leadTime={leadTime.ToString(CultureInfo.InvariantCulture)}; ");
             connectionString.Append($"useLocalClockAsRealTime={useLocalClockAsRealTime}; ");
             connectionString.Append($"startTimeConstraint={startTime.ToNonNullString()}; ");
             connectionString.Append($"stopTimeConstraint={stopTime.ToNonNullString()}; ");

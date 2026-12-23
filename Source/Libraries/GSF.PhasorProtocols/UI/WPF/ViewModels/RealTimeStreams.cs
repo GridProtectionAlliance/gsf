@@ -507,10 +507,10 @@ namespace GSF.PhasorProtocols.UI.ViewModels
 
             if (m_subscribedUnsynchronized && !string.IsNullOrEmpty(m_allSignalIDs))
             {
-                if (!double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("LagTime")?.ToString(), out double lagTime))
+                if (!IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LagTime", out double lagTime))
                     lagTime = 60.0D;
 
-                if (!double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("LeadTime")?.ToString(), out double leadTime))
+                if (!IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LeadTime", out double leadTime))
                     leadTime = 60.0D;
 
                 UnsynchronizedSubscriptionInfo info = new(true)

@@ -26,6 +26,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -378,10 +379,19 @@ namespace GSF.PhasorProtocols.UI.UserControls
             int.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("ChartRefreshInterval").ToString(), out m_chartRefreshInterval);
             int.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("StatisticsDataRefreshInterval").ToString(), out m_statisticsDataRefreshInterval);
             int.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("MeasurementsDataRefreshInterval").ToString(), out m_measurementsDataRefreshInterval);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("LagTime").ToString(), out m_lagTime);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("LeadTime").ToString(), out m_leadTime);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("FrequencyRangeMin").ToString(), out m_frequencyRangeMin);
-            double.TryParse(IsolatedStorageManager.ReadFromIsolatedStorage("FrequencyRangeMax").ToString(), out m_frequencyRangeMax);
+            if (IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LagTime", out double lagTime))
+                m_lagTime = lagTime;
+
+            if (IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("LeadTime", out double leadTime))
+                m_leadTime = leadTime;
+
+            if (IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("FrequencyRangeMin", out double frequencyMin) &&
+                IsolatedStorageManager.TryReadDoubleFromIsolatedStorage("FrequencyRangeMax", out double frequencyMax))
+            {
+                m_frequencyRangeMin = frequencyMin;
+                m_frequencyRangeMax = frequencyMax;
+            }
+
             m_forceIPv4 = IsolatedStorageManager.ReadFromIsolatedStorage("ForceIPv4").ToString().ParseBoolean();
             m_displayXAxis = IsolatedStorageManager.ReadFromIsolatedStorage("DisplayXAxis").ToString().ParseBoolean();
             m_displayLegend = IsolatedStorageManager.ReadFromIsolatedStorage("DisplayLegend").ToString().ParseBoolean();
@@ -878,13 +888,22 @@ namespace GSF.PhasorProtocols.UI.UserControls
 
         private void ButtonSaveSettings_Click(object sender, RoutedEventArgs e)
         {
-            ValidateSettingsBeforeWrite();
+            if (!double.TryParse(TextBoxLagTime.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double lagTime) ||
+                !double.TryParse(TextBoxLeadTime.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double leadTime) ||
+                !double.TryParse(TextBoxFrequencyRangeMin.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double frequencyMin) ||
+                !double.TryParse(TextBoxFrequencyRangeMax.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double frequencyMax) ||
+                new[] { lagTime, leadTime, frequencyMin, frequencyMax }.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
+            {
+                MessageBox.Show("Enter valid numbers for lag time, lead time and the frequency range.", "Invalid Settings", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
             IsolatedStorageManager.WriteToIsolatedStorage("InputMonitoringPoints", TextBoxLastSelectedMeasurements.Text);
             IsolatedStorageManager.WriteToIsolatedStorage("ForceIPv4", CheckBoxForceIPv4.IsChecked.GetValueOrDefault());
             IsolatedStorageManager.WriteToIsolatedStorage("NumberOfDataPointsToPlot", TextBoxNumberOFDataPointsToPlot.Text);
             IsolatedStorageManager.WriteToIsolatedStorage("DataResolution", TextBoxDataResolution.Text);
-            IsolatedStorageManager.WriteToIsolatedStorage("LagTime", TextBoxLagTime.Text);
-            IsolatedStorageManager.WriteToIsolatedStorage("LeadTime", TextBoxLeadTime.Text);
+            IsolatedStorageManager.WriteToIsolatedStorage("LagTime", lagTime);
+            IsolatedStorageManager.WriteToIsolatedStorage("LeadTime", leadTime);
             IsolatedStorageManager.WriteToIsolatedStorage("UseLocalClockAsRealtime", CheckBoxUseLocalClockAsRealTime.IsChecked.GetValueOrDefault());
             IsolatedStorageManager.WriteToIsolatedStorage("IgnoreBadTimestamps", CheckBoxIgnoreBadTimestamps.IsChecked.GetValueOrDefault());
             IsolatedStorageManager.WriteToIsolatedStorage("ChartRefreshInterval", TextBoxChartRefreshInterval.Text);
@@ -895,8 +914,8 @@ namespace GSF.PhasorProtocols.UI.UserControls
             IsolatedStorageManager.WriteToIsolatedStorage("DisplayPhaseAngleYAxis", CheckBoxDisplayPhaseAngleYAxis.IsChecked.GetValueOrDefault());
             IsolatedStorageManager.WriteToIsolatedStorage("DisplayVoltageYAxis", CheckBoxDisplayVoltageMagnitudeYAxis.IsChecked.GetValueOrDefault());
             IsolatedStorageManager.WriteToIsolatedStorage("DisplayCurrentYAxis", CheckBoxDisplayCurrentMagnitudeYAxis.IsChecked.GetValueOrDefault());
-            IsolatedStorageManager.WriteToIsolatedStorage("FrequencyRangeMin", TextBoxFrequencyRangeMin.Text);
-            IsolatedStorageManager.WriteToIsolatedStorage("FrequencyRangeMax", TextBoxFrequencyRangeMax.Text);
+            IsolatedStorageManager.WriteToIsolatedStorage("FrequencyRangeMin", Math.Min(frequencyMin, frequencyMax));
+            IsolatedStorageManager.WriteToIsolatedStorage("FrequencyRangeMax", Math.Max(frequencyMin, frequencyMax));
             IsolatedStorageManager.WriteToIsolatedStorage("DisplayLegend", CheckBoxDisplayLegend.IsChecked.GetValueOrDefault());
             RetrieveSettingsFromIsolatedStorage();
 
@@ -905,19 +924,6 @@ namespace GSF.PhasorProtocols.UI.UserControls
             PopupSettings.IsOpen = false;
 
             CommonFunctions.LoadUserControl(CommonFunctions.GetHeaderText("Graph Real-time Measurements"), typeof(InputStatusMonitorUserControl));
-        }
-
-        private void ValidateSettingsBeforeWrite()
-        {
-            double frequencyRangeMin, frequencyRangeMax;
-            double.TryParse(TextBoxFrequencyRangeMin.Text, out frequencyRangeMin);
-            double.TryParse(TextBoxFrequencyRangeMax.Text, out frequencyRangeMax);
-            if (frequencyRangeMin > frequencyRangeMax)
-            {
-                string temp = TextBoxFrequencyRangeMin.Text;
-                TextBoxFrequencyRangeMin.Text = TextBoxFrequencyRangeMax.Text;
-                TextBoxFrequencyRangeMax.Text = temp;
-            }
         }
 
         private void PopulateSettings()
