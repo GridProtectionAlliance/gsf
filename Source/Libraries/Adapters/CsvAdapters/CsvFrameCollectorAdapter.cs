@@ -18,12 +18,17 @@
 //  ----------------------------------------------------------------------------------------------------
 //  01/02/2025 - C. Lackner
 //       Generated original version of source code.
+//  12/07/2026 - D. Gschliesser
+//       Fixed empty CSV header columns when measurement key metadata was not yet populated, added
+//       {SignalReference} support, CSV escaping of header names and culture invariant value output.
 //
 //******************************************************************************************************
 
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Data;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -34,6 +39,7 @@ using GSF.Diagnostics;
 using GSF.IO;
 using GSF.TimeSeries;
 using GSF.TimeSeries.Adapters;
+using GSF.TimeSeries.Data;
 
 namespace CsvAdapters
 {
@@ -146,7 +152,7 @@ namespace CsvAdapters
         /// </summary>
         [ConnectionStringParameter]
         [DefaultValue(DefaultSignalNameTemplate)]
-        [Description("Defines the CSV export signalname template - accepts \"{MeasurementID}\" and \"{PointTag}\"")]
+        [Description("Defines the CSV export signalname template - accepts \"{MeasurementID}\", \"{PointTag}\" and \"{SignalReference}\"")]
         public string SignalNameTemplate { get; set; }
 
         /// <summary>
@@ -287,16 +293,17 @@ namespace CsvAdapters
                 bool writeHeader = !File.Exists(activeFilePath);
                 Directory.CreateDirectory(ExportPath);
 
-                string timestamp = frame.Timestamp.ToString(TimestampFormat);
+                string timestamp = frame.Timestamp.ToString(TimestampFormat, CultureInfo.InvariantCulture);
 
                 using (TextWriter writer = AppendToFile(activeFilePath))
                 {
                     if (writeHeader)
                         writer.WriteLine(m_headerText);
 
+                    // Use invariant culture so that decimal separator never conflicts with CSV field separator
                     IEnumerable<string> values = InputMeasurementKeys
                         .Select(frame.Measurements.GetOrDefault)
-                        .Select(measurement => measurement?.AdjustedValue.ToString() ?? string.Empty);
+                        .Select(measurement => measurement?.AdjustedValue.ToString(CultureInfo.InvariantCulture) ?? string.Empty);
 
                     writer.WriteLine($"{timestamp},{string.Join(",", values)}");
                 }
@@ -367,10 +374,61 @@ namespace CsvAdapters
         // Converts the measurement to an entry in CSV header format.
         private string ToHeader(MeasurementKey key)
         {
-            string measurementName = SignalNameTemplate;
+            string measurementName = SignalNameTemplate ?? DefaultSignalNameTemplate;
+
+            // Measurement key metadata is only populated by the phasor data source validation data operation,
+            // so tag name can be null, e.g., when validation is disabled or configuration was loaded from cache.
+            // Fall back on adapter data source metadata in this case to avoid empty header columns.
+            if (measurementName.Contains("{PointTag}"))
+            {
+                string pointTag = key.Metadata?.TagName;
+
+                if (string.IsNullOrWhiteSpace(pointTag))
+                    pointTag = LookupMetadataField(key, "PointTag");
+
+                measurementName = measurementName.Replace("{PointTag}", pointTag ?? string.Empty);
+            }
+
+            if (measurementName.Contains("{SignalReference}"))
+                measurementName = measurementName.Replace("{SignalReference}", LookupMetadataField(key, "SignalReference") ?? string.Empty);
+
             measurementName = measurementName.Replace("{MeasurementID}", key.SignalID.ToString());
-            measurementName = measurementName.Replace("{PointTag}", key.Metadata.TagName);
-            return measurementName;
+
+            // Never produce an empty header column, fall back on measurement key, e.g., "PPA:1234"
+            if (string.IsNullOrWhiteSpace(measurementName))
+                measurementName = key.ToString();
+
+            return EscapeCsvField(measurementName);
+        }
+
+        // Looks up a field value for the measurement in the adapter data source, returns null if unavailable.
+        private string LookupMetadataField(MeasurementKey key, string fieldName)
+        {
+            try
+            {
+                DataRow record = DataSource?.LookupMetadata(key.SignalID);
+
+                if (record is null || !record.Table.Columns.Contains(fieldName) || record[fieldName] is DBNull)
+                    return null;
+
+                string value = record[fieldName].ToString();
+
+                return string.IsNullOrWhiteSpace(value) ? null : value;
+            }
+            catch (Exception ex)
+            {
+                OnProcessException(MessageLevel.Warning, new InvalidOperationException($"Failed to lookup \"{fieldName}\" metadata for measurement \"{key}\": {ex.Message}", ex));
+                return null;
+            }
+        }
+
+        // Escapes a CSV field value per RFC 4180 when it contains a separator, quote or line break.
+        private static string EscapeCsvField(string value)
+        {
+            if (value.IndexOfAny([',', '"', '\r', '\n']) < 0)
+                return value;
+
+            return $"\"{value.Replace("\"", "\"\"")}\"";
         }
 
         // Generates the name of the next active file.
