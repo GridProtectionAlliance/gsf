@@ -26,8 +26,8 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 
 // Assembly identity attributes.
-[assembly: AssemblyVersion("2.4.325.0")]
-[assembly: AssemblyInformationalVersion("2.4.325-beta")]
+[assembly: AssemblyVersion("2.4.326.0")]
+[assembly: AssemblyInformationalVersion("2.4.326-beta")]
 
 // Informational attributes.
 [assembly: AssemblyCompany("Grid Protection Alliance")]
